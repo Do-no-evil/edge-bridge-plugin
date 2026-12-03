@@ -466,6 +466,22 @@ DELIVERABLE_JSON: {"title":"示例行业研究周报","title_verified":true,"sta
 
 ---
 
+## 6.9 Mika 在另一台机器上：跨机器互派任务与互传文件
+
+如果 mika 目标（Multica 里的 agent）**不在 Bridge 所在的 Mac 上**运行，它就读不到 Bridge 工作目录里的文件，Bridge 也收不到它在自己机器上写出的文件。下面三项让两边在不共享磁盘的情况下也能完整协同。配置都在 `bridge.config.json` 的 `multica` 段，默认全部开启。
+
+| 方向 | 机制 | 配置 |
+| --- | --- | --- |
+| ChatGPT → Mika，传文件 | 派发评论把 `input_files` 作为**评论附件**上传，正文里提示执行方用 `multica attachment download` 下载 | `uploadInputFiles`（默认 `true`） |
+| Mika → ChatGPT，传文件 | run 结束后，Bridge 读取派发评论下 agent 的回复，把附件下载到 `<工作目录>/mika-results/<任务ID>/`，按本轮产物登记并回传 | `downloadResultFiles`、`maxResultFiles`（20）、`maxResultFileBytes`（100 MB） |
+| Mika → ChatGPT，主动发起 | Bridge 每 15 秒读一次已绑定 issue 的新评论。agent 发的、以 `[→ChatGPT]` 开头的评论会被登记为一条已完成的 mika 任务（ID 为 `mikamsg_<评论ID>`），经浏览器扩展投递进绑定的 ChatGPT 对话；评论上的附件一并下载、登记为产物。ChatGPT 照常用 `submit_task`（`parent_id` 填这条任务）回复 | `agentInitiated.enabled`、`pollIntervalMs`、`marker`、`maxPerHour`（6） |
+
+防死循环：只认 agent 发的、带标记的评论（Bridge 自己发的派发评论作者是成员，永远不算）；每条 ChatGPT 对话每小时最多投递 `maxPerHour` 条，超出的记为跳过、不补发；只看绑定建立之后的评论。读取游标与已处理记录在 `data/mika-inbox.json`。
+
+执行方的约定已经写进派发提示词（第 6、7 条）：交付文件要挂在**本轮结果评论**（回复在派发评论下）上；主动找 ChatGPT 时，在 issue 上发 `[→ChatGPT]` 开头的评论。
+
+要把一个远端 Multica agent 绑定为目标，`multica.workspaceId` 填它所在的工作区，`multica.targetDefaults.assigneeId` 填它的 agent ID，`multica.profile` 用一个能登录该服务器、且是该工作区成员的 CLI profile。
+
 ## 7. 接口说明
 
 ### 7.1 MCP 工具（ChatGPT 连接器使用）

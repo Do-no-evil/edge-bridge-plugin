@@ -12,6 +12,7 @@ import { BridgeWorkerDispatcherAdapter } from './src/agent-loop-dispatcher-adapt
 import { ApprovalFeishuNotifier } from './src/approval-feishu-notifier.mjs';
 import { CollaborationWatchdog } from './src/collaboration-watchdog.mjs';
 import { createBrowserReturnPairingCode, createBrowserReturnServer } from './src/browser-return.mjs';
+import { MikaInbox } from './src/mika-inbox.mjs';
 import {
   grantConversationScope,
   grantWorkspaceRoot,
@@ -317,6 +318,10 @@ async function main() {
       // 排在 browserReturn 之后。默认关闭：开关在 collaborationStallNotifications。
       manager.collaborationWatchdog = new CollaborationWatchdog({ cfg, manager });
       manager.collaborationWatchdog.start();
+      // Mika 主动发起 → ChatGPT：读已绑定 issue 上 agent 发的 [→ChatGPT] 评论，
+      // 登记后由浏览器回传链路投递。依赖绑定台账，所以排在 browserReturn 之后。
+      manager.mikaInbox = new MikaInbox({ cfg, manager, broker: browserReturn.broker });
+      if (manager.mikaInbox.start()) console.log('[bridge] mika inbox polling enabled');
       // 长任务超时后迟到完成的有界只读观察。只处理已接受、锚点齐备的 timeout
       // 任务，不重发、不重新调度；与审批通知的 timeout watch 共用同一个在途表。
       manager.startLateCompletionWatch?.({ intervalMs: 60_000, maxAgeMs: 24 * 60 * 60 * 1000 });
@@ -340,6 +345,7 @@ async function main() {
         manager.agentLoop?.close();
         manager.approvalFeishuNotifier?.close();
         manager.collaborationWatchdog?.close();
+        manager.mikaInbox?.close();
         manager.closeLateCompletionWatch?.();
         browserReturn.broker.close();
         for (const t of manager.running.values()) {

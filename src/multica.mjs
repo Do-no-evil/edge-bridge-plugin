@@ -400,7 +400,7 @@ export function createMulticaClient({
    * `data/tasks/<id>/` 下。这里不存在「陈旧文件」风险——这个文件是本次调用前
    * 几毫秒由 Bridge 自己以 0600 写下的，路径也只由 Bridge 生成。
    */
-  async function postComment(issueRef, { contentFile, parent = null } = {}) {
+  async function postComment(issueRef, { contentFile, parent = null, attachments = [] } = {}) {
     if (!validIssueRef(issueRef)) {
       throw new MulticaError('invalid_issue_ref', `issue 标识不合法: ${issueRef}`, { temporary: false });
     }
@@ -410,8 +410,47 @@ export function createMulticaClient({
       '--content-file', path.resolve(contentFile), '--allow-external-file',
     ];
     if (parent) args.push('--parent', String(parent));
+    // 附件：执行方（Multica agent）可能不在本机，读不到 Bridge 工作目录里的
+    // 文件。把输入文件随派发评论一起上传，对方用 `multica attachment download`
+    // 取回。一个 `--attachment` 只带一条路径（CLI 约定）。
+    for (const file of Array.isArray(attachments) ? attachments : []) {
+      if (typeof file === 'string' && file) args.push('--attachment', path.resolve(file));
+    }
     args.push('--output', 'json');
     return call(args);
+  }
+
+  /**
+   * 读一条 issue 上的全部评论（含回复与附件元数据）。
+   *
+   * 与 `listComments` 的区别：那个只读根评论、且是 compact 形态（不带附件）。
+   * 回收执行方产出文件、发现执行方主动发起的消息，都需要回复层级和附件列表。
+   */
+  async function listIssueComments(issueRef, { since = null } = {}) {
+    if (!validIssueRef(issueRef)) {
+      throw new MulticaError('invalid_issue_ref', `issue 标识不合法: ${issueRef}`, { temporary: false });
+    }
+    const args = ['issue', 'comment', 'list', String(issueRef)];
+    if (since) args.push('--since', String(since));
+    args.push('--output', 'json');
+    const comments = await call(args, { allowNotFound: true });
+    if (comments?.__notFound) return [];
+    const list = Array.isArray(comments) ? comments : (Array.isArray(comments?.comments) ? comments.comments : []);
+    return list.filter((item) => item && typeof item === 'object');
+  }
+
+  /**
+   * 把一个附件下载到指定目录（绝对路径）。返回 CLI 报告的 `{ id, filename, path, size }`。
+   * 目录由调用方保证已存在且在允许的工作目录内；这里不做路径推断。
+   */
+  async function downloadAttachment(attachmentId, { dir } = {}) {
+    if (!looksLikeUuid(attachmentId)) {
+      throw new MulticaError('invalid_attachment_id', `附件 ID 不合法: ${attachmentId}`, { temporary: false });
+    }
+    if (typeof dir !== 'string' || !dir) {
+      throw new MulticaError('missing_dir', '附件下载目录缺失', { temporary: false });
+    }
+    return call(['attachment', 'download', String(attachmentId), '-o', path.resolve(dir)]);
   }
 
   async function listComments(issueRef, { since = null, limit = 200 } = {}) {
@@ -446,6 +485,8 @@ export function createMulticaClient({
     createIssue,
     postComment,
     listComments,
+    listIssueComments,
+    downloadAttachment,
     cancelTask,
     /** 便于诊断：不发起调用，只描述这套封装打算怎么调用。 */
     describe: () => ({ profile, workspace_id: workspaceId, cli_path: cliPath, timeout_ms: timeoutMs, retries }),

@@ -1340,7 +1340,12 @@ export class TaskManager extends EventEmitter {
         throw error;
       }
     }
-    const block = describeInputFiles(files);
+    const uploaded = this.cfg.multica?.uploadInputFiles !== false;
+    const block = uploaded
+      ? describeInputFiles(files).replace(/\n\n$/u, '\n')
+        + '这些文件同时作为本条评论的附件上传。如果你不在 Bridge 所在的机器上、读不到上面的路径，'
+        + '用 `multica attachment download <附件ID> -o <目录>` 把本条评论的附件下载下来再用。\n\n'
+      : describeInputFiles(files);
     const marker = '本轮任务：\n';
     const at = prompt.indexOf(marker);
     if (at === -1) return `${block}${prompt}`;
@@ -1436,7 +1441,10 @@ export class TaskManager extends EventEmitter {
       const promptFile = this._writeMikaPromptFile(task, prompt);
       let posted;
       try {
-        posted = await this.multica.postComment(issueId, { contentFile: promptFile });
+        posted = await this.multica.postComment(issueId, {
+          contentFile: promptFile,
+          attachments: this._mikaInputAttachmentPaths(task),
+        });
       } catch (err) {
         const code = err?.code || 'MULTICA_COMMENT_FAILED';
         // 明确拒绝（issue 不在本工作区、参数被拒）与临时失败分开：前者重试无意义，
@@ -1608,6 +1616,11 @@ export class TaskManager extends EventEmitter {
     // 本轮结果正文里出现 NEEDS_INPUT（见 buildMikaTaskPrompt 第 3 条）：
     // agent 按约定停下等人工。这是「等输入」，不是失败。
     const needsInput = output ? extractMikaNeedsInput(output) : null;
+    if (output && !MIKA_RUN_FAILED_STATES.has(status) && status !== 'cancelled' && status !== 'canceled') {
+      // 执行方挂在结果评论上的附件落到工作目录里，随后的产物收集会把它们当作
+      // 本轮新增文件登记并回传。失败只记录、不影响本轮结论。
+      await this._pullMikaResultFiles(task);
+    }
     if (needsInput && MIKA_RUN_FAILED_STATES.has(status) === false) {
       task.summary = output;
       task.questions = needsInput;
@@ -1992,6 +2005,200 @@ export class TaskManager extends EventEmitter {
       },
     };
     return record;
+  }
+
+  /**
+   * 本轮要随派发评论上传的输入文件（绝对路径）。
+   *
+   * Multica agent 不一定和 Bridge 在同一台机器上：评论里写的路径对远端执行方
+   * 没有意义，所以把文件本身作为附件带上。只上传核对过哈希、仍在原位的文件
+   * （`_withMikaInputFiles` 已经核过一遍；这里只做存在性检查）。
+   */
+  _mikaInputAttachmentPaths(task) {
+    if (this.cfg.multica?.uploadInputFiles === false) return [];
+    const files = Array.isArray(task.input_files) ? task.input_files : [];
+    const out = [];
+    for (const file of files) {
+      const workspace = file.workspace || task.workspace || null;
+      const abs = typeof file.path === 'string' && path.isAbsolute(file.path)
+        ? file.path
+        : (workspace && file.relative_path ? path.join(workspace, file.relative_path) : null);
+      try {
+        if (abs && fs.statSync(abs).isFile()) out.push(abs);
+      } catch {}
+    }
+    return out;
+  }
+
+  /**
+   * 回收执行方挂在结果评论上的附件，下载到 `<工作目录>/mika-results/<任务ID>/`。
+   *
+   * 只认这一轮的回复：父评论必须是 Bridge 这一轮发出的派发评论，作者必须是
+   * agent。别的评论（人写的、上一轮的）不算本轮产出。下载失败只记录原因，
+   * 不改变本轮结论——正文结果已经拿到了，文件缺失由回传里的产物清单如实体现。
+   */
+  async _pullMikaResultFiles(task) {
+    if (this.cfg.multica?.downloadResultFiles === false) return;
+    const issueId = task.multica_issue_id || task.conversation_id;
+    const commentId = task.multica_comment_id;
+    if (!issueId || !commentId || !task.workspace) return;
+    if (typeof this.multica?.listIssueComments !== 'function'
+      || typeof this.multica?.downloadAttachment !== 'function') return;
+    const maxFiles = clamp(this.cfg.multica?.maxResultFiles ?? 20, 1, 100);
+    const maxBytes = clamp(this.cfg.multica?.maxResultFileBytes ?? 100 * 1024 * 1024, 1, 1024 * 1024 * 1024);
+    const pulled = [];
+    const skipped = [];
+    try {
+      const comments = await this.multica.listIssueComments(issueId, {
+        since: task.multica_dispatch_at || null,
+      });
+      const replies = comments.filter((c) => c.parent_id === commentId
+        && c.id !== commentId
+        && String(c.author_type || '').toLowerCase() === 'agent');
+      const dir = path.join(task.workspace, 'mika-results', task.id);
+      for (const reply of replies) {
+        for (const att of Array.isArray(reply.attachments) ? reply.attachments : []) {
+          if (!att?.id) continue;
+          if (pulled.length >= maxFiles) { skipped.push({ id: att.id, reason: 'too_many_files' }); continue; }
+          const size = Number(att.size_bytes);
+          if (Number.isFinite(size) && size > maxBytes) { skipped.push({ id: att.id, reason: 'too_large' }); continue; }
+          fs.mkdirSync(dir, { recursive: true });
+          const got = await this.multica.downloadAttachment(att.id, { dir });
+          pulled.push({
+            attachment_id: att.id,
+            comment_id: reply.id,
+            filename: got?.filename || att.filename || null,
+            path: got?.path ? path.relative(task.workspace, got.path) : null,
+            size: Number(got?.size ?? att.size_bytes) || null,
+          });
+        }
+      }
+      task.mika_result_files = pulled;
+      task.mika_result_files_skipped = skipped;
+      task.mika_result_files_error = null;
+    } catch (err) {
+      task.mika_result_files = pulled;
+      task.mika_result_files_skipped = skipped;
+      task.mika_result_files_error = `${err?.code || 'error'}: ${String(err?.message || err).slice(0, 300)}`;
+    }
+    this.store.save(task);
+  }
+
+  /**
+   * 把执行方（Multica agent）主动发起的一条消息登记成一条「已完成」的 mika
+   * 任务，让既有的浏览器回传链路把它投递进绑定的 ChatGPT 对话。
+   *
+   * 为什么借任务记录而不是另开一条投递通道：回传的去重、台账、绑定校验、
+   * 扩展协议全部以任务为单位。复用它们，ChatGPT 侧看到的就是一条普通回传，
+   * 回复方式也和平时一样（submit_task 续派到同一个 mika 目标）。
+   *
+   * 幂等：任务 ID 由评论 ID 决定，同一条评论只会登记一次。
+   *
+   * @param {{ binding: object, comment: object, message: string, workspace: string,
+   *           projectKey: string, issueIdentifier?: string|null, downloadFiles?: boolean }} opts
+   */
+  async recordMikaAgentMessage({
+    binding, comment, message, workspace, projectKey, issueIdentifier = null, downloadFiles = true,
+  } = {}) {
+    const id = `mikamsg_${String(comment?.id || '').replace(/[^A-Za-z0-9_-]/gu, '')}`;
+    if (!comment?.id || id.length < 12) throw new BadRequest('invalid_agent_message');
+    const existing = this.store.get(id);
+    if (existing) return { task: existing, duplicate: true };
+    const issueId = binding.aionui_conversation_id;
+    const at = nowIso();
+    let baseline = { status: 'unavailable', files: [] };
+    try { baseline = snapshotWorkspaceFiles({ workspace, cfg: this.cfg }); } catch {}
+    const task = {
+      id,
+      status: 'running',
+      origin: 'mika_agent_message',
+      prompt: `（Mika 主动发起）${String(message).split('\n')[0].slice(0, 200)}`,
+      goal: 'Mika 主动发来的消息，请处理后用 submit_task 回复同一个 mika 目标',
+      workspace,
+      thread_id: null,
+      conversation_id: issueId,
+      project_key: projectKey,
+      agent: 'mika',
+      backend: 'aionui',
+      target_type: 'mika',
+      multica_issue_id: issueId,
+      multica_workspace_id: this.multica?.workspaceId || null,
+      multica_project_id: null,
+      multica_issue_identifier: issueIdentifier,
+      // 主动消息没有 run 可锚定：用评论 ID 充当锚点，完成证据核对的是同一个值。
+      multica_run_id: comment.id,
+      multica_comment_id: comment.id,
+      chatgpt_conversation_id: binding.chatgpt_conversation_id,
+      chatgpt_conversation_source: 'mika_agent_message',
+      route_binding_id: binding.binding_id || null,
+      round: 1,
+      attempts: 1,
+      mode: 'task',
+      answers: [],
+      questions: [],
+      timeout_seconds: 60,
+      input_files: [],
+      previous_summary: null,
+      summary: null,
+      error: null,
+      exit_code: null,
+      timed_out: false,
+      artifacts: [],
+      artifact_collection_status: 'pending',
+      artifact_baseline_status: baseline.status,
+      artifact_baseline: baseline,
+      artifact_baseline_at: at,
+      files: {},
+      pid: null,
+      aionui_status: { state: 'idle', turn_id: comment.id, is_processing: false, has_task: false, observed_at: at },
+      aionui_user_action_required: false,
+      created_at: comment.created_at || at,
+      updated_at: at,
+      started_at: at,
+      finished_at: null,
+      history: [{ at, status: 'running', note: `mika_agent_message ${comment.id}` }],
+    };
+    if (downloadFiles) {
+      task.multica_dispatch_at = null;
+      const dir = path.join(workspace, 'mika-results', id);
+      const pulled = [];
+      try {
+        for (const att of Array.isArray(comment.attachments) ? comment.attachments : []) {
+          if (!att?.id || pulled.length >= clamp(this.cfg.multica?.maxResultFiles ?? 20, 1, 100)) continue;
+          fs.mkdirSync(dir, { recursive: true });
+          const got = await this.multica.downloadAttachment(att.id, { dir });
+          pulled.push({ attachment_id: att.id, filename: got?.filename || att.filename || null,
+            path: got?.path ? path.relative(workspace, got.path) : null });
+        }
+        task.mika_result_files_error = null;
+      } catch (err) {
+        task.mika_result_files_error = `${err?.code || 'error'}: ${String(err?.message || err).slice(0, 300)}`;
+      }
+      task.mika_result_files = pulled;
+    }
+    const reply = `\n\n---\n回复方式：用 submit_task 派给当前绑定的 mika 目标（parent_id=${id}），`
+      + 'Mika 会在同一条 Multica issue 上收到并继续。';
+    task.summary = `${String(message).trim()}${reply}`;
+    let artifacts = [];
+    try {
+      const collection = collectArtifactsWithStatus({
+        workspace, sinceMs: Date.parse(at), hints: [], cfg: this.cfg,
+        taskId: id, taskStatus: 'completed', baseline,
+      });
+      artifacts = collection.artifacts;
+      task.artifact_collection_status = collection.status;
+      task.artifact_collection_reason = collection.reason || null;
+    } catch (err) {
+      task.artifact_collection_status = 'unknown';
+      task.artifact_collection_reason = `collection_threw:${err?.code || err?.name || 'error'}`;
+    }
+    task.artifacts = artifacts;
+    task.status = 'completed';
+    task.finished_at = nowIso();
+    task.history.push({ at: task.finished_at, status: 'completed' });
+    this.store.save(task);
+    this.emit('task', this.view(task));
+    return { task, duplicate: false };
   }
 
   /**
