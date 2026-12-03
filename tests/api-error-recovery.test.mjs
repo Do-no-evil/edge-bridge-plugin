@@ -381,6 +381,41 @@ test('poll: bounded idle observation converges to uncertain after the limit, cou
   assert.equal(done.summary, null, '不伪装完成');
 });
 
+// RUIJIE-170：用户在 AionUi 里手动停止长回合后，读数是「idle + 已确认 +
+// finish + 空文本」。旧条件不计数，任务无限软超时、调度锁不释放，同会话后面
+// 的任务全部排队不动。这两条在旧代码上会挂住直到测试超时。
+for (const [label, reading, code] of [
+  ['confirmed finish without reply text', { turn_confirmed: true, status: 'finish', last_assistant_text: '' }, 'IDLE_FINISHED_WITHOUT_REPLY'],
+  ['unconfirmed finish', { turn_confirmed: false, status: 'finish', last_assistant_text: 'old text from another turn' }, 'IDLE_UNVERIFIED_NEEDS_MANUAL_RECONCILIATION'],
+]) {
+  test(`poll: idle + ${label} converges to uncertain and releases the lock`, { timeout: 10_000 }, async (t) => {
+    const progress = {
+      ok: true, conversation_id: CONV, turn_id: TURN, msg_id: MSG,
+      runtime_state: 'idle', awaiting_approval: false, pending_confirmation_count: 0,
+      intervening_user_message: false, turn_tool_calls: [], ...reading,
+    };
+    const fixture = makeFixture(t, { readProgress: async () => ({ ...progress }) });
+    const task = acceptedRunningTask(fixture);
+    task.timeout_seconds = 7200;
+    task.aionui_status = {
+      ...task.aionui_status,
+      idle_unverified_polls: 2,
+      idle_unverified_since: new Date(Date.now() - 60_000).toISOString(),
+    };
+    fixture.manager.store.save(task);
+    fixture.manager.running.set(task.id, task);
+
+    await fixture.manager._pollPairedNativeTurn(task, CONV, TURN);
+
+    const done = fixture.manager.store.get(task.id);
+    assert.equal(done.status, 'failed');
+    assert.match(done.error, /FAILED_UNCERTAIN_NEEDS_MANUAL_RECONCILIATION/u);
+    assert.equal(done.aionui_status.native_error_code, code);
+    assert.equal(fixture.manager.running.has(task.id), false, '锁已释放，后续排队任务可以派发');
+    assert.equal(done.summary, null, '空回复不伪装成完成');
+  });
+}
+
 test('poll: approval interrupts idle-unverified counting (waiting_confirmation resets, never converges while waiting)', async (t) => {
   const base = { ok: true, conversation_id: CONV, turn_id: TURN, msg_id: MSG, pending_confirmation_count: 0, intervening_user_message: false, turn_tool_calls: [] };
   const approval = { ...base, runtime_state: 'waiting_confirmation', awaiting_approval: true, turn_confirmed: false, status: null, last_assistant_text: '', turn_tool_calls: [] };

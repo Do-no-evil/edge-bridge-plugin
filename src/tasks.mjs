@@ -2798,9 +2798,18 @@ export class TaskManager extends EventEmitter {
         // FAILED_UNCERTAIN_NEEDS_MANUAL_RECONCILIATION。任何一次可信证据
         // （finish/error/审批/intervening/runtime 离开 idle）都会先于本分支
         // 处理，并把计数清零。
-        const idleUnverified = runtimeState === 'idle' && !confirmed
-          && messageStatus !== 'finish' && messageStatus !== 'error'
+        //
+        // RUIJIE-170（2026-12-03）：原条件要求 `!confirmed` 且 status 不是
+        // finish，于是「idle + 已确认 + finish 但没有回复文本」（用户在 AionUi
+        // 里手动停止回合后的真实形态）和「idle + finish 但未确认」两类读数都
+        // 不计数，任务在软超时里无限 extended，同会话后面的任务全被调度锁堵住
+        // （实测 7 条排队 2 小时以上）。走到这里的 idle 读数已经排除了「确认 +
+        // finish + 有文本」（上面完成）和「error」（上面失败），剩下的都没有
+        // 可收口的终态证据，统一进入有界观察。
+        const idleUnverified = runtimeState === 'idle'
+          && messageStatus !== 'error'
           && !awaitingApproval;
+        const idleFinishedWithoutReply = idleUnverified && confirmed && messageStatus === 'finish';
         if (idleUnverified) {
           const observed = (Number(task.aionui_status?.idle_unverified_polls) || 0) + 1;
           task.aionui_status = {
@@ -2812,7 +2821,9 @@ export class TaskManager extends EventEmitter {
           if (observed >= UNANCHORED_IDLE_MAX_POLLS) {
             this._finishPairedNativeFailure(task, {
               uncertain: true,
-              code: 'IDLE_UNVERIFIED_NEEDS_MANUAL_RECONCILIATION',
+              code: idleFinishedWithoutReply
+                ? 'IDLE_FINISHED_WITHOUT_REPLY'
+                : 'IDLE_UNVERIFIED_NEEDS_MANUAL_RECONCILIATION',
               state: 'uncertain',
             });
             return;
