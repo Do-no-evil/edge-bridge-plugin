@@ -1508,6 +1508,49 @@ test('an AionUi task with no agent and no target conversation never defaults to 
   assert.equal(task.agent, null);
 });
 
+test('a task with no agent and no conversation is refused for its identity, not for missing runtime', async (t) => {
+  // 生产 Bridge 由 LaunchAgent 启动，进程里没有 AIONUI_* 变量。此时一条既没
+  // Agent 也没目标会话的任务，报错必须是 agent_required（任务本身不合法），
+  // 而不是 runtime_context_unavailable（这台机器的环境问题）——后者会把调用方
+  // 引去查环境，而真正的修法是补上 Agent。
+  const { manager, workspace } = makeFixture(t, {
+    aionuiRuntimeReady: () => ({ ready: false, missing: ['AIONUI_BASE_URL'], helper_exists: true }),
+  });
+  const task = submitWithoutScheduling(manager, {
+    backend: 'aionui',
+    prompt: 'No agent, no conversation, no runtime context',
+    workspace,
+  });
+  await assert.rejects(
+    () => manager._runAionUi(task, 'No agent, no conversation'),
+    (error) => error.code === 'agent_required',
+  );
+});
+
+test('a task with an agent still reports the missing runtime context, not a silently defaulted agent', async (t) => {
+  // 顺序调整不能把运行时检查整个跳过：有 Agent、没有会话时，环境缺失仍要如实
+  // 报 runtime_context_unavailable，也不能偷偷建会话。
+  let created = 0;
+  const { manager, workspace } = makeFixture(t, {
+    aionuiRuntimeReady: () => ({ ready: false, missing: ['AIONUI_BASE_URL'], helper_exists: true }),
+    createAionUiConversation: async () => {
+      created += 1;
+      return { conversation_id: 'conversation_should_not_exist' };
+    },
+  });
+  const task = submitWithoutScheduling(manager, {
+    backend: 'aionui',
+    agent: 'claude',
+    prompt: 'Agent given, runtime missing',
+    workspace,
+  });
+  await assert.rejects(
+    () => manager._runAionUi(task, 'Agent given, runtime missing'),
+    (error) => error.code === 'runtime_context_unavailable',
+  );
+  assert.equal(created, 0);
+});
+
 test('tool call outcomes from a finished turn are persisted, because a finished turn alone proves nothing', async (t) => {
   // 现场任务 `task_20261120014941_ad08f9` 的教训：摘要里原样写着「会把『写入
   // 被拒绝但回合结束』排进普通完成回传」，而那一轮实际改了 9 个文件。判定
