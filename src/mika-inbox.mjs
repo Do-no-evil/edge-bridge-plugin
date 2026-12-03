@@ -72,7 +72,21 @@ export class MikaInbox {
   start() {
     const opts = this.options;
     if (!opts.enabled || !this.multica || this.multica.configured !== true) return false;
-    this.timer = setInterval(() => { this.tick().catch(() => {}); }, opts.pollIntervalMs);
+    // 每一轮有结果（投递 / 跳过 / 出错）才打日志；第一轮额外报告看到了几条绑定，
+    // 方便确认轮询确实在看那条 issue。出错不能静默——否则“没投递”无从排查。
+    let first = true;
+    const run = () => this.tick()
+      .then((report) => {
+        if (first) {
+          first = false;
+          console.log(`[bridge] mika inbox first tick: bindings=${this._mikaBindings().length}`);
+        }
+        if (report && (report.delivered?.length || report.skipped?.length || report.errors?.length)) {
+          console.log(`[bridge] mika inbox ${JSON.stringify(report)}`);
+        }
+      })
+      .catch((err) => console.error(`[bridge] mika inbox tick failed: ${err?.code || ''} ${String(err?.message || err).slice(0, 300)}`));
+    this.timer = setInterval(run, opts.pollIntervalMs);
     this.timer.unref?.();
     return true;
   }
@@ -138,7 +152,7 @@ export class MikaInbox {
         try {
           comments = await client.listIssueComments(issueId, { since });
         } catch (err) {
-          report.errors.push({ issue: issueId, code: err?.code || 'error' });
+          report.errors.push({ issue: issueId, code: err?.code || 'error', message: String(err?.message || '').slice(0, 200) });
           continue;
         }
         comments.sort((a, b) => ts(a.created_at) - ts(b.created_at));
@@ -181,7 +195,7 @@ export class MikaInbox {
             // 不标记 seen、冻结游标：下一轮重试（比如附件下载临时失败）。
             frozen = true;
             if (ts(comment.created_at) <= ts(cursor)) cursor = since;
-            report.errors.push({ comment: comment.id, code: err?.code || 'error' });
+            report.errors.push({ comment: comment.id, code: err?.code || 'error', message: String(err?.message || '').slice(0, 200) });
           }
         }
         if (cursor) this.state.cursors[issueId] = cursor;
