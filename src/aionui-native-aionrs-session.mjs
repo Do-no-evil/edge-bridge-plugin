@@ -6,11 +6,12 @@ import { createHash } from 'node:crypto';
 import { lstat, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { createPairedSessionStore } from '../scripts/aionui-pair.mjs';
+import { DEMO_WORKSPACE } from './paths.mjs';
 
 const BASE_URL = 'http://127.0.0.1:25808';
 const AGENT_ID = '632f31d2';
 const ASSISTANT_ID = 'bare:632f31d2';
-const WORKSPACE = '/Users/sirius/chatgpt-aion-bridge/workspaces/demo-research';
+const WORKSPACE = DEMO_WORKSPACE;
 const SESSION_COOKIE_NAMES = ['aionui-webhost-session', 'aionui-session'];
 const COOKIE_VALUE = /^[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]+$/u;
 const CSRF_VALUE = /^[a-f0-9]{64}$/iu;

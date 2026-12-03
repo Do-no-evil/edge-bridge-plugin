@@ -70,9 +70,19 @@ test('render: all-empty-talk summary still degrades honestly', () => {
   assert.match(msg, /成果：Agent 自报完成，但没有实质结果陈述/u);
 });
 
-test('render: real ledger tasks — 8 sent R2 returns re-rendered within limits', () => {
+test('render: real ledger tasks — 8 sent R2 returns re-rendered within limits', (t) => {
   // 台账真实任务重渲染：目的行 ≤80、成果行 ≤140（含标签与「Agent 自报」前缀）。
-  const state = JSON.parse(fs.readFileSync(new URL('../data/browser-return/state.json', import.meta.url), 'utf8'));
+  //
+  // 这条用例读的是运行期台账 data/browser-return/state.json，它被 .gitignore
+  // 排除，只存在于跑过任务的机器上。干净 checkout（云端 agent、CI）里没有这个
+  // 文件，以前会直接 ENOENT 失败，看起来像渲染坏了。没有台账就没有可对照的
+  // 真实样本：跳过并说明原因，而不是把「没有数据」报成「断言失败」。
+  const statePath = new URL('../data/browser-return/state.json', import.meta.url);
+  if (!fs.existsSync(statePath)) {
+    t.skip('无运行期台账 data/browser-return/state.json（干净 checkout），跳过真实样本重渲染');
+    return;
+  }
+  const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
   const sent = Object.values(state.events)
     .filter((e) => e.status === 'sent' && typeof e.message === 'string' && e.message.startsWith('【Bridge 自动回传】'))
     .slice(-8);

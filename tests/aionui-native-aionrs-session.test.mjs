@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { createPairedSessionStore } from '../scripts/aionui-pair.mjs';
 import { MCP_TOOLS, callTool } from '../src/mcp.mjs';
+import { DEMO_WORKSPACE } from '../src/paths.mjs';
 import {
   createAionUiNativeAionrsTestSession,
   sendAionUiNativeAionrsTestMessage,
@@ -12,7 +13,7 @@ import {
 const USER_ID = 'user_synthetic_aionrs_1';
 const CSRF = '1234567890abcdef'.repeat(4);
 const CONVERSATION_ID = 'aionrs_test_123';
-const WORKSPACE = '/Users/sirius/chatgpt-aion-bridge/workspaces/demo-research';
+const WORKSPACE = DEMO_WORKSPACE;
 const CONTENT = 'Synthetic AionRS test message; no real model call is made.';
 const AGENT = {
   id: '632f31d2', agent_type: 'aionrs', backend: null, enabled: true,

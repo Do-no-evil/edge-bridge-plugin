@@ -2,9 +2,9 @@ import { createHash } from 'node:crypto';
 import { sendAionUiNativeAionrsTestMessage } from './aionui-native-aionrs-session.mjs';
 import { sendAionUiNativeClaudeTestMessage } from './aionui-native-claude-session.mjs';
 import { inspectNativeConversation, submitNativeMessage } from './aionui-native-messages.mjs';
+import { DEMO_WORKSPACE } from './paths.mjs';
 
-export const AIONUI_UNIFIED_AGENT_SEND_WORKSPACE =
-  '/Users/sirius/chatgpt-aion-bridge/workspaces/demo-research';
+export const AIONUI_UNIFIED_AGENT_SEND_WORKSPACE = DEMO_WORKSPACE;
 
 export const AIONUI_UNIFIED_AGENT_SEND_CONVERSATIONS = Object.freeze({
   claude: '304a6a5a',

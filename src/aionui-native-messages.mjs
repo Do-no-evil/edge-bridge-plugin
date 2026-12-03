@@ -2,10 +2,11 @@ import { lstat, realpath, stat } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { createPairedSessionStore } from "../scripts/aionui-pair.mjs";
+import { REPO_ROOT } from "./paths.mjs";
 
 const BASE_URL = "http://127.0.0.1:25808";
 const CONVERSATIONS_PATH = "/api/conversations";
-const PROJECT_ROOT = "/Users/sirius/chatgpt-aion-bridge";
+const PROJECT_ROOT = REPO_ROOT;
 const SESSION_COOKIE_NAMES = ["aionui-webhost-session", "aionui-session"];
 const COOKIE_VALUE = /^[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]+$/u;
 const CSRF_TOKEN = /^[a-f0-9]{64}$/u;
