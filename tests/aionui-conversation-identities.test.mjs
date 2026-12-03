@@ -54,7 +54,7 @@ test('reads agent identity from the conversation detail, not from any name', asy
       name: '随便什么名字',
       type: 'acp',
       project_id: 'project_01a1ce7a-1076-73e2-b546-603f89eff13e',
-      extra: { backend: 'claude', agent_id: '2d23ff1c', workspace: '/Users/example/chatgpt-aion-bridge' },
+      extra: { backend: 'claude', agent_id: '2d23ff1c', workspace: '/Users/sirius/chatgpt-aion-bridge' },
     },
   });
   const result = await inspectPairedConversationIdentities({
@@ -66,7 +66,7 @@ test('reads agent identity from the conversation detail, not from any name', asy
   assert.equal(entry.id, 'ff1b64aa');
   assert.equal(entry.backend, 'claude');
   assert.equal(entry.agent_id, '2d23ff1c');
-  assert.equal(entry.workspace, '/Users/example/chatgpt-aion-bridge');
+  assert.equal(entry.workspace, '/Users/sirius/chatgpt-aion-bridge');
   assert.equal(entry.live, true);
 });
 
@@ -151,7 +151,7 @@ test('the sidebar parser keeps Team items in their own bucket and never as a bin
   const result = await listPairedAionUiSidebar({
     store,
     fetchImpl: sidebarFetch([
-      projectGroup('project_01a1af63-d05c-7ab2-ab6e-06935ac31a51', 'HAW', 'file:///Users/example/Documents/HAW', [
+      projectGroup('project_01a1af63-d05c-7ab2-ab6e-06935ac31a51', 'HAW', 'file:///Users/sirius/Documents/HAW', [
         {
           type: 'team',
           team: {
@@ -160,7 +160,7 @@ test('the sidebar parser keeps Team items in their own bucket and never as a bin
             member_conversation_ids: ['00e0314e', 'e9cfa092'],
           },
         },
-        conversationItem('00e0314e', 'HAW lead', { backend: 'codex', workspace: '/Users/example/Documents/HAW' }),
+        conversationItem('00e0314e', 'HAW lead', { backend: 'codex', workspace: '/Users/sirius/Documents/HAW' }),
       ]),
     ]),
   });
@@ -177,7 +177,7 @@ test('the sidebar parser keeps Team items in their own bucket and never as a bin
     member_conversation_ids: ['00e0314e', 'e9cfa092'],
   }, 'dropping Team items is exactly the bug that makes both lists disagree');
   assert.equal(result.projects.length, 1);
-  assert.equal(result.projects[0].workspace, '/Users/example/Documents/HAW',
+  assert.equal(result.projects[0].workspace, '/Users/sirius/Documents/HAW',
     'a file:// workspace prefix must be stripped before dispatch uses it');
 });
 
@@ -317,8 +317,8 @@ function projectRow(overrides = {}) {
     name: 'claude-temp-9f6bc698',
     kind: 'temp',
     created_at: 1795169060831,
-    workspace_canonical: 'file:///Users/example/.aionui/conversations/temp-9f6bc698',
-    workspace_uri: 'file:///Users/example/.aionui/conversations/temp-9f6bc698',
+    workspace_canonical: 'file:///Users/sirius/.aionui/conversations/temp-9f6bc698',
+    workspace_uri: 'file:///Users/sirius/.aionui/conversations/temp-9f6bc698',
     conversation_count: 0,
     archived_conversation_count: 0,
     ...overrides,
@@ -349,7 +349,7 @@ test('a project with zero conversations is returned, not dropped', async (t) => 
   assert.equal(project.project_id, 'project_01a1f86a-07df-7e83-878e-c419fed0b334');
   assert.equal(project.name, 'claude-temp-9f6bc698');
   assert.equal(project.conversation_count, 0);
-  assert.equal(project.workspace, '/Users/example/.aionui/conversations/temp-9f6bc698');
+  assert.equal(project.workspace, '/Users/sirius/.aionui/conversations/temp-9f6bc698');
   // 只读打开；查完关闭，不占着 AionUi 的库。
   assert.ok(database.seen.some((sql) => /FROM projects/u.test(sql)));
 });

@@ -8,7 +8,7 @@ import { atomicWriteJson, sleep } from './util.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_LEDGER = path.join(ROOT, '.bridge', 'feishu-docx-insert.json');
-export const FEISHU_DOCX_INSERT_TARGET = 'https://example.feishu.cn/docx/ExampleDocxInsertToken0000000';
+export const FEISHU_DOCX_INSERT_TARGET = 'https://ruijie.feishu.cn/docx/F5vadR0gKoUdUWxxVJicWad1nxd';
 const MAX_CONTENT_CHARS = 20_000;
 const ID_PATTERN = /^[A-Za-z0-9._:-]{1,100}$/u;
 const READBACK_TIMEOUT_MS = 12_000;

@@ -120,7 +120,7 @@ const IDS = [
   // 加载时抛错，所以这里必须与实际用到的 DOM 完全一致。
   ['target-switch', 'div'], ['target-aion', 'button'], ['target-mika', 'button'],
   ['pane-aion', 'div'], ['pane-mika', 'div'], ['mika-search', 'input'], ['mika-targets', 'ul'],
-  ['mika-bind', 'button'], ['mika-refresh', 'button'], ['mika-workspace', 'p'],
+  ['mika-bind', 'button'], ['mika-refresh', 'button'], ['mika-workspace', 'p'], ['mika-ws', 'select'],
   ['mika-create', 'details'], ['mika-title', 'input'], ['mika-description', 'textarea'],
   ['mika-create-submit', 'button'], ['mika-create-note', 'p'],
 ];

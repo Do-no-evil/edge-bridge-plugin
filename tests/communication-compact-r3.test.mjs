@@ -70,15 +70,9 @@ test('render: all-empty-talk summary still degrades honestly', () => {
   assert.match(msg, /成果：Agent 自报完成，但没有实质结果陈述/u);
 });
 
-test('render: real ledger tasks — 8 sent R2 returns re-rendered within limits', (t) => {
+test('render: real ledger tasks — 8 sent R2 returns re-rendered within limits', () => {
   // 台账真实任务重渲染：目的行 ≤80、成果行 ≤140（含标签与「Agent 自报」前缀）。
-  // data/ 是运行时数据，不进仓库；没有台账时这条无法验证，跳过而不是失败。
-  const statePath = new URL('../data/browser-return/state.json', import.meta.url);
-  if (!fs.existsSync(statePath)) {
-    t.skip('无本机台账 data/browser-return/state.json（运行时数据不入库）');
-    return;
-  }
-  const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+  const state = JSON.parse(fs.readFileSync(new URL('../data/browser-return/state.json', import.meta.url), 'utf8'));
   const sent = Object.values(state.events)
     .filter((e) => e.status === 'sent' && typeof e.message === 'string' && e.message.startsWith('【Bridge 自动回传】'))
     .slice(-8);

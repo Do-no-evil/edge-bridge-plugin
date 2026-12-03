@@ -9,8 +9,8 @@ import {
   sanitizeCliDiagnostic,
 } from '../src/feishu-read.mjs';
 
-const DOC_URL = 'https://example.feishu.cn/docx/ExampleDocxReadToken000000000';
-const DOC_TOKEN = 'ExampleDocxReadToken000000000';
+const DOC_URL = 'https://ruijie.feishu.cn/docx/Vq51dPD0JoTHeVxBxwacyKDdn9b';
+const DOC_TOKEN = 'Vq51dPD0JoTHeVxBxwacyKDdn9b';
 
 function cliResult(overrides = {}) {
   return {
@@ -78,9 +78,9 @@ test('Feishu URL and opaque Docx token are safely parsed', () => {
   assert.deepEqual(parseFeishuDocInput(`${DOC_URL}?from=copy`), { ok: true, token: DOC_TOKEN });
   assert.deepEqual(parseFeishuDocInput(DOC_TOKEN), { ok: true, token: DOC_TOKEN });
   assert.equal(parseFeishuDocInput('https://example.com/docx/abcdef123456').error, 'disallowed_domain');
-  assert.equal(parseFeishuDocInput('http://example.feishu.cn/docx/abcdef123456').error, 'invalid_url');
-  assert.equal(parseFeishuDocInput('https://user:pass@example.feishu.cn/docx/abcdef123456').error, 'invalid_url');
-  assert.equal(parseFeishuDocInput('https://example.feishu.cn/sheets/abcdef123456').error, 'invalid_url');
+  assert.equal(parseFeishuDocInput('http://ruijie.feishu.cn/docx/abcdef123456').error, 'invalid_url');
+  assert.equal(parseFeishuDocInput('https://user:pass@ruijie.feishu.cn/docx/abcdef123456').error, 'invalid_url');
+  assert.equal(parseFeishuDocInput('https://ruijie.feishu.cn/sheets/abcdef123456').error, 'invalid_url');
 });
 
 test('normal read invokes only official lark-cli docs +fetch and bounds returned content', async () => {

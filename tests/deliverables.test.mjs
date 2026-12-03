@@ -14,22 +14,22 @@ function fixture() {
   return { root, cfg, store, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) };
 }
 
-const VALID_URL = 'https://example.feishu.cn/docx/AbCdEf123456';
+const VALID_URL = 'https://ruijie.feishu.cn/docx/AbCdEf123456';
 
 test('Feishu URL validator accepts tenant document links and rejects unsafe or incomplete URLs', () => {
-  assert.equal(validateFeishuDocumentUrl(VALID_URL).identity, 'https://example.feishu.cn/docx/AbCdEf123456');
+  assert.equal(validateFeishuDocumentUrl(VALID_URL).identity, 'https://ruijie.feishu.cn/docx/AbCdEf123456');
   assert.equal(validateFeishuDocumentUrl('https://feishu.cn/docs/DocToken_12345').identity, 'https://feishu.cn/docs/DocToken_12345');
   assert.equal(validateFeishuDocumentUrl('https://example.larksuite.com/wiki/WikiToken_123').identity, 'https://example.larksuite.com/wiki/WikiToken_123');
   for (const url of [
-    'http://example.feishu.cn/docx/AbCdEf123456',
-    'https://example.feishu.cn.evil.example/docx/AbCdEf123456',
+    'http://ruijie.feishu.cn/docx/AbCdEf123456',
+    'https://ruijie.feishu.cn.evil.example/docx/AbCdEf123456',
     'https://feishu.cn.evil.example/docx/AbCdEf123456',
     'https://evil.example/docx/AbCdEf123456',
-    'https://example.feishu.cn/AbCdEf123456',
-    'https://example.feishu.cn/docx/',
+    'https://ruijie.feishu.cn/AbCdEf123456',
+    'https://ruijie.feishu.cn/docx/',
     'AbCdEf123456',
     'file_key_only',
-    'https://user@example.feishu.cn/docx/AbCdEf123456',
+    'https://user@ruijie.feishu.cn/docx/AbCdEf123456',
   ]) assert.throws(() => validateFeishuDocumentUrl(url));
 });
 

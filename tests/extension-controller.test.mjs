@@ -977,6 +977,25 @@ test('the Mika target list comes from Bridge with paging and the real landing di
   assert.deepEqual(multica.calls[0][1], { limit: 20, offset: 0 });
 });
 
+test('the controller passes the chosen workspace through and returns the workspace list', async (t) => {
+  const multica = fakeMulticaClient();
+  const bridge = await startBridge(t, { multica });
+  const token = await pairedToken(bridge);
+  const chrome = createFakeChrome({ storage: { bridgeDeviceToken: token } });
+  const controller = new ExtensionController(chrome, { bridgeUrl: bridge.baseUrl });
+
+  const listing = await controller.handleMessage(
+    { type: UI_MESSAGE.MIKA_TARGETS, workspaceId: MIKA_WORKSPACE }, { tab: TAB_A },
+  );
+  // 下拉框要靠这两个字段渲染：选项来自 workspaces，当前选中来自 workspaceId。
+  // 桩客户端没有 listWorkspaces，Bridge 走「单工作区」兼容路径：照旧列出配置的
+  // 那一个，不声称里面一定有 Mika（没有实查就不该断言有）。
+  assert.equal(listing.workspaceId, MIKA_WORKSPACE);
+  assert.deepEqual(listing.workspaces, [
+    { id: MIKA_WORKSPACE, name: null, slug: null, hasMika: false },
+  ]);
+});
+
 test('an unconfigured Multica makes the Mika list unavailable instead of empty', async (t) => {
   const bridge = await startBridge(t, { multica: fakeMulticaClient({ configured: false }) });
   const token = await pairedToken(bridge);

@@ -168,7 +168,7 @@ queued ──▶ running ──┬──▶ completed
 要求：macOS（已验证）、Node.js ≥ 20（本机 v26）、已登录的 Codex CLI。
 
 ```bash
-cd /path/to/chatgpt-aion-bridge
+cd /Users/sirius/chatgpt-aion-bridge
 
 node bridge.mjs init       # 生成 bridge.config.json（含随机 token，权限 600）
 node bridge.mjs doctor     # 自检 Codex、配置、工作目录
@@ -213,7 +213,7 @@ Bridge 的飞书 MCP 工具保持只读；另有一个需本机显式调用的 D
 把真实研究目录加入白名单（示例）：
 
 ```jsonc
-"allowedWorkspaceRoots": ["workspaces", "~/Research"]
+"allowedWorkspaceRoots": ["workspaces", "/Users/sirius/Research"]
 ```
 
 ---
@@ -228,7 +228,7 @@ Bridge 的飞书 MCP 工具保持只读；另有一个需本机显式调用的 D
 2. 回到终端，执行：
 
    ```bash
-   cd /path/to/chatgpt-aion-bridge && node bridge.mjs relay
+   cd /Users/sirius/chatgpt-aion-bridge && node bridge.mjs relay
    ```
 
    它会：读取剪贴板 → 自动续接上一轮的独立 Codex CLI 线程（首次自动新开）→ 等待完成 → 把结果块写回剪贴板。
@@ -244,7 +244,7 @@ node bridge.mjs relay --with-files        # 每个文件最多附 20000 字符
 
 ```bash
 # 加到 ~/.zshrc
-alias relay='cd /path/to/chatgpt-aion-bridge && node bridge.mjs relay'
+alias relay='cd /Users/sirius/chatgpt-aion-bridge && node bridge.mjs relay'
 ```
 
 之后每轮只需 `relay` + `Cmd+V`。
@@ -383,7 +383,7 @@ tunnel-client run --profile aion-bridge
 
 ```
 你担任研究规划与验收方。执行方是本机的 Codex，通过 AionUi Research Bridge 插件调用。
-工作目录：/path/to/chatgpt-aion-bridge/workspaces/demo-chatgpt
+工作目录：/Users/sirius/chatgpt-aion-bridge/workspaces/demo-chatgpt
 
 工作循环（严格按此执行）：
 1. submit_task 下发一轮任务，backend 用 `aionui`（默认），wait_seconds 用 0。prompt 写明任务与产出文件名。
@@ -403,7 +403,7 @@ Bridge 将明确登记的成果保存在 `data/deliverables.json`。ChatGPT 可�
 `list_deliverables`，按项目和日期取回标题、状态与真实 Feishu URL，再在报告中引用返回的 URL：
 
 ```json
-{"project":"example-research","date_from":"2026-11-13","date_to":"2026-11-13","status":"completed","limit":20}
+{"project":"ruijie-research","date_from":"2026-11-13","date_to":"2026-11-13","status":"completed","limit":20}
 ```
 
 周报把日期换成当周起止日即可，例如 `date_from=2026-11-09`、`date_to=2026-11-15`。日期范围包含首尾两天；未设置 `status` 时会返回所有状态。工具只读本地索引，不访问或抓取飞书文档。
@@ -412,8 +412,8 @@ Bridge 将明确登记的成果保存在 `data/deliverables.json`。ChatGPT 可�
 
 ```json
 {
-  "project":"example-research",
-  "title":"示例行业研究周报",
+  "project":"ruijie-research",
+  "title":"锐捷交换机行业研究周报",
   "title_verified":true,
   "status":"completed",
   "feishu_url":"<粘贴用户确认的真实完整飞书文档 URL>",
@@ -426,7 +426,7 @@ Bridge 将明确登记的成果保存在 `data/deliverables.json`。ChatGPT 可�
 Bridge 只会为**经 `submit_task` 执行、最终任务状态为 `completed` 且明确指定索引项目**的 AionUi 或 `codex_cli` 任务尝试自动登记。AionUi 使用 `project_key`；`codex_cli` 保持原有不支持会话项目绑定的行为，可另传 `deliverable_project` 作为索引分组。任务最终摘要必须包含专用结构化标记，例如：
 
 ```text
-DELIVERABLE_JSON: {"title":"示例行业研究周报","title_verified":true,"status":"completed","feishu_url":"<粘贴用户确认的真实完整飞书文档 URL>"}
+DELIVERABLE_JSON: {"title":"锐捷交换机行业研究周报","title_verified":true,"status":"completed","feishu_url":"<粘贴用户确认的真实完整飞书文档 URL>"}
 ```
 
 也支持摘要 JSON 的顶层 `deliverables` 数组，或任务产物清单中的 `DELIVERABLES.json`。普通正文里出现的飞书链接、研究引用、URL 或文件名都不会自动登记；不带 `project_key`、不成功完成或没有明确结构化字段的任务也不会登记。任务自动登记的 `source` 固定为 Bridge task ID。**ChatGPT Web 中没有经过 Bridge 的对话不会被本项目监听或自动同步**；ChatGPT 必须在已知最终 URL 后显式调用 `register_deliverable`。
@@ -590,7 +590,7 @@ REST 一律要求 `Authorization: Bearer <token>`（或 `X-Bridge-Token`）。
 
 ```bash
 ./scripts/stop.sh
-rm -rf /path/to/chatgpt-aion-bridge
+rm -rf /Users/sirius/chatgpt-aion-bridge
 ```
 
 不会修改 AionUi、`~/.codex/config.toml` 或任何历史会话。

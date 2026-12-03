@@ -458,7 +458,7 @@ test('mika is a dispatchable target type, and only mika is', () => {
 });
 
 test('a mika binding resolves to its issue without consulting AionUi metadata', () => {
-  const workspace = '/Users/example/chatgpt-aion-bridge';
+  const workspace = '/Users/sirius/chatgpt-aion-bridge';
   const route = resolveRoute({
     bindings: { [CHAT]: mikaBinding({ workspace }) },
     // 侧边栏里放一条 ID 恰好相同的 AionUi 会话：它不该改变任何结论。
@@ -476,7 +476,7 @@ test('a mika binding resolves to its issue without consulting AionUi metadata', 
 });
 
 test('a mika binding without a verified issue refuses to dispatch', () => {
-  const workspace = '/Users/example/chatgpt-aion-bridge';
+  const workspace = '/Users/sirius/chatgpt-aion-bridge';
   const binding = mikaBinding({ workspace });
   delete binding.identity.multica;
   const route = resolveRoute({ bindings: { [CHAT]: binding }, chatgptConversationId: CHAT });
@@ -486,7 +486,7 @@ test('a mika binding without a verified issue refuses to dispatch', () => {
 });
 
 test('requesting another agent on a mika binding is refused, not silently retargeted', () => {
-  const workspace = '/Users/example/chatgpt-aion-bridge';
+  const workspace = '/Users/sirius/chatgpt-aion-bridge';
   const route = resolveRoute({
     bindings: { [CHAT]: mikaBinding({ workspace }) },
     chatgptConversationId: CHAT,
@@ -497,7 +497,7 @@ test('requesting another agent on a mika binding is refused, not silently retarg
 });
 
 test('a verifier that proves the issue left the workspace blocks dispatch; an offline verifier does not', () => {
-  const workspace = '/Users/example/chatgpt-aion-bridge';
+  const workspace = '/Users/sirius/chatgpt-aion-bridge';
   const bindings = { [CHAT]: mikaBinding({ workspace }) };
   const blocked = resolveRoute({
     bindings,
@@ -1156,11 +1156,11 @@ test('the dispatch prompt names the task, the round, and the workspace', () => {
     task: { id: 'task_20261201000000_abcdef' },
     prompt: '分析一下这个仓库',
     round: 2,
-    workspace: '/Users/example/chatgpt-aion-bridge',
+    workspace: '/Users/sirius/chatgpt-aion-bridge',
     previousSummary: '上一轮读完了目录结构',
   });
   assert.match(prompt, /\[BRIDGE TASK task_20261201000000_abcdef \| ROUND 2\]/);
-  assert.match(prompt, /工作目录：\/Users\/example\/chatgpt-aion-bridge/);
+  assert.match(prompt, /工作目录：\/Users\/sirius\/chatgpt-aion-bridge/);
   assert.match(prompt, /上一轮的执行摘要/);
   assert.match(prompt, /本轮任务：\n分析一下这个仓库/);
 });

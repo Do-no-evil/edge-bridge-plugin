@@ -201,7 +201,7 @@ test('the card event id is derived from conversation + call id, and stable', () 
 
 test('action text is redacted before it can leave the machine', () => {
   assert.equal(safeActionText('token=abcdef1234567890 secret'), 'token=[redacted] secret');
-  assert.equal(safeActionText('/Users/example/project/file.txt'), '~/project/file.txt');
+  assert.equal(safeActionText('/Users/sirius/project/file.txt'), '~/project/file.txt');
   assert.equal(safeActionText('https://x.test/a?token=1'), 'https://x.test/a?[redacted]');
   assert.equal(safeActionText('   '), null);
   assert.equal(safeActionText('x'.repeat(300)).length, 240);

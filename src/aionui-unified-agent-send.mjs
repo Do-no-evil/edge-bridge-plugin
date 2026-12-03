@@ -1,12 +1,10 @@
 import { createHash } from 'node:crypto';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { sendAionUiNativeAionrsTestMessage } from './aionui-native-aionrs-session.mjs';
 import { sendAionUiNativeClaudeTestMessage } from './aionui-native-claude-session.mjs';
 import { inspectNativeConversation, submitNativeMessage } from './aionui-native-messages.mjs';
 
 export const AIONUI_UNIFIED_AGENT_SEND_WORKSPACE =
-  path.join(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), 'workspaces', 'demo-research');
+  '/Users/sirius/chatgpt-aion-bridge/workspaces/demo-research';
 
 export const AIONUI_UNIFIED_AGENT_SEND_CONVERSATIONS = Object.freeze({
   claude: '304a6a5a',

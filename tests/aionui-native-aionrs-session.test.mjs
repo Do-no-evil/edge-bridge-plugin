@@ -12,7 +12,7 @@ import {
 const USER_ID = 'user_synthetic_aionrs_1';
 const CSRF = '1234567890abcdef'.repeat(4);
 const CONVERSATION_ID = 'aionrs_test_123';
-const WORKSPACE = path.join(process.cwd(), 'workspaces', 'demo-research');
+const WORKSPACE = '/Users/sirius/chatgpt-aion-bridge/workspaces/demo-research';
 const CONTENT = 'Synthetic AionRS test message; no real model call is made.';
 const AGENT = {
   id: '632f31d2', agent_type: 'aionrs', backend: null, enabled: true,

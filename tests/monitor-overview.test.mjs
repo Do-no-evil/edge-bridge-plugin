@@ -97,7 +97,7 @@ function payloadOf(result) {
 const MIKA_IDENTITY = {
   target_type: 'mika',
   backend_type: 'mika',
-  workspace: '/Users/example/chatgpt-aion-bridge/workspaces/l4-acceptance',
+  workspace: '/Users/sirius/chatgpt-aion-bridge/workspaces/l4-acceptance',
   multica: {
     issue_id: ISSUE_ID,
     workspace_id: 'bfeb8276-4200-4429-92fa-358ddb83b2ea',

@@ -140,7 +140,7 @@ test("two conversations bind two sessions of one project without colliding", asy
   const { TaskStore } = await import("../src/store.mjs");
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "store-release-"));
   const store = new TaskStore({ dataDir }).load();
-  const workspace = "/Users/example/chatgpt-aion-bridge/workspaces/demo-research";
+  const workspace = "/Users/sirius/chatgpt-aion-bridge/workspaces/demo-research";
   try {
     // 第一个会话拿到项目默认位。
     const first = store.bindExplicitProjectSession({
@@ -189,7 +189,7 @@ test("an explicit bind never overwrites a slot another task is still creating", 
   const { TaskStore } = await import("../src/store.mjs");
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "store-creating-"));
   const store = new TaskStore({ dataDir }).load();
-  const workspace = "/Users/example/chatgpt-aion-bridge";
+  const workspace = "/Users/sirius/chatgpt-aion-bridge";
   try {
     // 另一条任务已经认领了默认位、会话还没建出来（state=creating，无会话号）。
     const claim = store.claimProjectSession({
@@ -221,7 +221,7 @@ test("a stale default slot left by an unbound chat yields to a new explicit bind
   const { TaskStore } = await import("../src/store.mjs");
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "store-stale-"));
   const store = new TaskStore({ dataDir }).load();
-  const workspace = "/Users/example/chatgpt-aion-bridge";
+  const workspace = "/Users/sirius/chatgpt-aion-bridge";
   try {
     // 现场形状：默认位指向 160edef8，带一条已完成任务的 task_id，而当初建立它的
     // ChatGPT 绑定早已解除。历史记录不该继续挡住这个项目的新绑定。

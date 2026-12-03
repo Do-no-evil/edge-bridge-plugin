@@ -53,6 +53,10 @@ const DEFAULTS = {
     profile: 'desktop-agent.jjput.com-3000',
     workspaceId: 'bfeb8276-4200-4429-92fa-358ddb83b2ea',
     cliPath: null,
+    // 多工作区：Bridge 用 `workspace list` 找出 profile 能进的全部工作区，再在
+    // 每个工作区里按这个名字找执行者 agent。上面的 workspaceId 只是默认选项；
+    // 它不在可进入的工作区里时自动改用第一个有 Mika 的工作区。
+    agentName: 'Mika',
     timeoutMs: 30_000,
     retries: 1,
     retryBaseMs: 400,
@@ -102,7 +106,7 @@ const DEFAULTS = {
   },
   approvalFeishuNotifications: {
     enabled: false,
-    cliPath: '/Users/example/.local/bin/lark-cli',
+    cliPath: '/Users/sirius/.local/bin/lark-cli',
     pollIntervalMs: 15_000,
     maxWatchMs: 21_600_000,
     retryCount: 2,
@@ -119,7 +123,7 @@ const DEFAULTS = {
   // 只是不发。
   collaborationStallNotifications: {
     enabled: false,
-    cliPath: '/Users/example/.local/bin/lark-cli',
+    cliPath: '/Users/sirius/.local/bin/lark-cli',
     pollIntervalMs: 60_000,
     graceSeconds: 900,
     retryCount: 1,

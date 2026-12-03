@@ -8,7 +8,7 @@ import {
 
 const TASK = {
   id: 'task_20261119_abc',
-  workspace: '/Users/example/chatgpt-aion-bridge/workspaces/demo-research',
+  workspace: '/Users/sirius/chatgpt-aion-bridge/workspaces/demo-research',
   conversation_id: 'ff1b64aa',
 };
 const EVENT = { action_summary: 'Write demo-research/report.md', risk: 'high-risk-write' };

@@ -10,7 +10,7 @@ import {
   preflightFeishuDocxInsert,
 } from '../src/feishu-docx-insert.mjs';
 
-const DOC_ID = 'ExampleDocxInsertToken0000000';
+const DOC_ID = 'F5vadR0gKoUdUWxxVJicWad1nxd';
 const BASE_CONTENT = '# Existing report\n\n## Existing section\n\nOriginal text and resources stay in place.';
 const SECTION = '## New section\n\nA concise product finding.\n';
 const BASE_REVISION = 7;

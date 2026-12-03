@@ -23,7 +23,7 @@ function claudeBinding(overrides = {}) {
       agent_id: '2d23ff1c',
       native_conversation_id: CLAUDE_CONV,
       target_type: 'claude',
-      workspace: '/Users/example/chatgpt-aion-bridge',
+      workspace: '/Users/sirius/chatgpt-aion-bridge',
       verified_from: 'live_sidebar',
     },
     project_key: PROJECT,
@@ -37,7 +37,7 @@ const claudeSidebar = [{
   id: CLAUDE_CONV,
   backend: 'claude',
   agent_id: '2d23ff1c',
-  workspace: '/Users/example/chatgpt-aion-bridge',
+  workspace: '/Users/sirius/chatgpt-aion-bridge',
 }];
 
 test('a bound Claude conversation dispatches to Claude, never to Codex', () => {
@@ -52,7 +52,7 @@ test('a bound Claude conversation dispatches to Claude, never to Codex', () => {
   assert.equal(route.conversation_id, CLAUDE_CONV);
   assert.equal(route.agent_id, '2d23ff1c');
   assert.equal(route.target_type, 'claude');
-  assert.equal(route.workspace, '/Users/example/chatgpt-aion-bridge');
+  assert.equal(route.workspace, '/Users/sirius/chatgpt-aion-bridge');
   assert.equal(route.binding_revision, 3);
   assert.notEqual(route.conversation_id, CODEX_CONV);
   assert.notEqual(route.agent, 'codex');
@@ -229,7 +229,7 @@ test('a conversation archived out of the sidebar still resolves from its live de
       id: CLAUDE_CONV,
       backend: 'claude',
       agent_id: '2d23ff1c',
-      workspace: '/Users/example/chatgpt-aion-bridge',
+      workspace: '/Users/sirius/chatgpt-aion-bridge',
       live: true,
     }],
     chatgptConversationId: CHAT,
@@ -250,7 +250,7 @@ test('the sidebar wins over the detail snapshot when both know the conversation'
   });
   assert.equal(route.ok, true);
   assert.equal(route.identity_source, 'live_sidebar');
-  assert.equal(route.workspace, '/Users/example/chatgpt-aion-bridge');
+  assert.equal(route.workspace, '/Users/sirius/chatgpt-aion-bridge');
 });
 
 test('a detail snapshot reporting a different agent than recorded is still a drift, not a reroute', () => {

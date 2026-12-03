@@ -166,11 +166,11 @@ export const MCP_TOOLS = [
   {
     name: 'feishu_docx_insert_preflight',
     description:
-      '只读预检现有文档的 Markdown 章节增量插入。目标固定为 https://example.feishu.cn/docx/ExampleDocxInsertToken0000000；只允许按给定 revision 在文末追加一个二级标题章节。通过 Bridge 用户身份全文读取、核对 revision/重复标题并执行 lark-cli dry-run；返回的 scope_digest 绑定目标文档状态、revision、章节和幂等键，不构成用户授权。',
+      '只读预检现有文档的 Markdown 章节增量插入。目标固定为 https://ruijie.feishu.cn/docx/F5vadR0gKoUdUWxxVJicWad1nxd；只允许按给定 revision 在文末追加一个二级标题章节。通过 Bridge 用户身份全文读取、核对 revision/重复标题并执行 lark-cli dry-run；返回的 scope_digest 绑定目标文档状态、revision、章节和幂等键，不构成用户授权。',
     inputSchema: {
       type: 'object',
       properties: {
-        doc: { type: 'string', const: 'https://example.feishu.cn/docx/ExampleDocxInsertToken0000000' },
+        doc: { type: 'string', const: 'https://ruijie.feishu.cn/docx/F5vadR0gKoUdUWxxVJicWad1nxd' },
         content: { type: 'string', minLength: 1, maxLength: 20000, description: '单个 Markdown 章节，首行必须为 ## 标题。' },
         revision_id: { type: 'integer', minimum: 1, description: '通过 Bridge 回读得到的当前文档 revision。' },
         idempotency_key: { type: 'string', minLength: 1, maxLength: 100, pattern: '^[A-Za-z0-9._:-]{1,100}$' },
@@ -186,7 +186,7 @@ export const MCP_TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        doc: { type: 'string', const: 'https://example.feishu.cn/docx/ExampleDocxInsertToken0000000' },
+        doc: { type: 'string', const: 'https://ruijie.feishu.cn/docx/F5vadR0gKoUdUWxxVJicWad1nxd' },
         content: { type: 'string', minLength: 1, maxLength: 20000, description: '必须与预检和用户批准的章节完全一致。' },
         revision_id: { type: 'integer', minimum: 1 },
         idempotency_key: { type: 'string', minLength: 1, maxLength: 100, pattern: '^[A-Za-z0-9._:-]{1,100}$' },
@@ -446,7 +446,7 @@ export const MCP_TOOLS = [
         workspace: {
           type: 'string', minLength: 1, maxLength: 4096,
           const: AIONUI_NATIVE_AIONRS_SESSION_TARGET.workspace,
-          description: '固定工作目录；必须等于 /Users/example/chatgpt-aion-bridge/workspaces/demo-research 且位于 Bridge allowed_workspace_roots 内。',
+          description: '固定工作目录；必须等于 /Users/sirius/chatgpt-aion-bridge/workspaces/demo-research 且位于 Bridge allowed_workspace_roots 内。',
         },
         approval_confirmed: {
           type: 'boolean', const: true,

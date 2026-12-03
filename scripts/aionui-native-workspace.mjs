@@ -3,7 +3,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { createSmoke } from "./aionui-native-smoke.mjs";
 
-const WORKSPACE = path.join(process.cwd(), "workspaces", "demo-research");
+const WORKSPACE = "/Users/sirius/chatgpt-aion-bridge/workspaces/demo-research";
 const NAME = "ChatGPT Bridge 原生工作会话";
 
 function printResult(result) {

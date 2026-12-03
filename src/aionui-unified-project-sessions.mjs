@@ -1,6 +1,5 @@
 import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { isWorkspaceAllowed } from './config.mjs';
 import { normalizeProjectKey } from './project-sessions.mjs';
 import { inspectNativeConversation } from './aionui-native-messages.mjs';
@@ -9,7 +8,7 @@ import { readAionUiNativeAionrsDiagnostics } from './aionui-native-aionrs-diagno
 import { AIONUI_UNIFIED_AGENT_SEND_CONVERSATIONS } from './aionui-unified-agent-send.mjs';
 
 export const AIONUI_UNIFIED_PROJECT_SESSION_WORKSPACE =
-  path.join(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), 'workspaces', 'demo-research');
+  '/Users/sirius/chatgpt-aion-bridge/workspaces/demo-research';
 
 const AGENTS = new Set(['codex', 'claude', 'aionrs']);
 const SAFE_CONVERSATION_ID = /^[A-Za-z0-9_-]{4,100}$/u;

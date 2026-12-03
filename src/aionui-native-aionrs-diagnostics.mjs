@@ -1,6 +1,5 @@
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { createPairedSessionStore } from '../scripts/aionui-pair.mjs';
 
 const BASE_URL = 'http://127.0.0.1:25808';
@@ -9,8 +8,7 @@ const TARGET_MSG_ID = '329b6758';
 const TARGET_TURN_ID = 'turn_e3cd2128';
 const AGENT_ID = '632f31d2';
 const ASSISTANT_ID = 'bare:632f31d2';
-const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const WORKSPACE = path.join(PROJECT_ROOT, 'workspaces', 'demo-research');
+const WORKSPACE = '/Users/sirius/chatgpt-aion-bridge/workspaces/demo-research';
 const SESSION_COOKIE_NAMES = ['aionui-webhost-session', 'aionui-session'];
 const COOKIE_VALUE = /^[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]+$/u;
 const USER_ID = /^[A-Za-z0-9._:-]{1,256}$/u;

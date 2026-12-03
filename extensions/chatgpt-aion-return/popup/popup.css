@@ -275,6 +275,13 @@ li.managed + li.managed { border-top: 1px solid var(--line); }
   font-size: 13px;
   cursor: pointer;
 }
+#mika-ws {
+  width: 100%;
+  margin: 4px 0 8px;
+  padding: 4px 6px;
+  font: inherit;
+}
+
 .seg[aria-selected="true"] {
   background: var(--accent);
   color: var(--accent-fg);

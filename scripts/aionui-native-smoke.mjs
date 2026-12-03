@@ -12,7 +12,7 @@ const CSRF_TOKEN = /^[a-f0-9]{64}$/u;
 const CONVERSATION_NAME = "ChatGPT Bridge 原生会话连通性测试";
 const MAX_ID_LENGTH = 128;
 const MAX_NAME_LENGTH = 100;
-const ALLOWED_WORKSPACE_ROOT = path.join(process.cwd(), "workspaces", "demo-research");
+const ALLOWED_WORKSPACE_ROOT = "/Users/sirius/chatgpt-aion-bridge/workspaces/demo-research";
 
 async function validateWorkspace(workspace) {
   if (workspace === undefined) return { status: "ok" };

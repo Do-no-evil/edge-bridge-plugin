@@ -171,7 +171,7 @@ test("includes the optional workspace and name in the create request", async (t)
 test("rejects workspaces outside the allowlist before making HTTP requests", async (t) => {
   const store = await makeStore(t);
   for (const workspace of [
-    path.join(process.cwd(), "workspaces"),
+    "/Users/sirius/chatgpt-aion-bridge/workspaces",
     "workspaces/demo-research",
   ]) {
     let calls = 0;

@@ -258,7 +258,7 @@ export class ApprovalFeishuNotifier {
    */
   _startCardListener() {
     if (!this.cardActionsEnabled || this.listener || this.closed) return;
-    const cliPath = this.cliPath || '/Users/example/.local/bin/lark-cli';
+    const cliPath = this.cliPath || '/Users/sirius/.local/bin/lark-cli';
     this.listener = new CardActionListener({
       cliPath,
       // 只有确认收到过真实事件，卡片才敢放按钮。
