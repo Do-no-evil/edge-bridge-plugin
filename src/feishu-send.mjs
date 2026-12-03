@@ -1,0 +1,409 @@
+import { DEFAULT_LARK_CLI_PATH, executeLarkCli } from './feishu-read.mjs';
+
+const SELF_OPEN_ID = 'ou_82a868e81a404451223dac691908cea3';
+export const SELF_FEISHU_OPEN_ID = SELF_OPEN_ID;
+const MAX_MARKDOWN_CHARS = 20_000;
+const DEFAULT_TIMEOUT_MS = 15_000;
+const MAX_TIMEOUT_MS = 20_000;
+const MAX_OUTPUT_CHARS = 24_000;
+const ALLOWED_DOMAIN_ROOTS = ['feishu.cn', 'larksuite.com', 'larkoffice.com'];
+
+function classifyFailure(result) {
+  if (result?.timedOut) return 'timeout';
+  if (result?.spawnErrorCode) return result.spawnErrorCode === 'ENOENT' ? 'cli_unavailable' : 'cli_error';
+  const text = `${result?.stderr || ''}\n${result?.stdout || ''}`.toLowerCase();
+  if (text.includes('keychain') && /(initializ|unlock|locked|denied|unavailable|not found|failed|error)/u.test(text)) {
+    return 'keychain_unavailable';
+  }
+  if (/(user_access_token|access_token|access token|credential|login|logged in|authenticated)/u.test(text)
+    && /(invalid|expired|missing|required|unauthorized|not logged|not authenticated|unavailable)/u.test(text)) {
+    return 'auth_required';
+  }
+  if (/(permission denied|forbidden|insufficient permission|scope.*required|403)/u.test(text)) {
+    return 'permission_denied';
+  }
+  // lark-cli 把飞书 API 的业务错误以 exit 1 + JSON 写到 **stderr**。只回一个
+  // 笼统的 cli_error 会把这些码彻底埋掉——现场就因此查不出卡片更新失败到底是
+  // token 过期（300030）还是别的原因。把真实 code 带出来。
+  const apiCode = /"code"\s*:\s*(-?\d+)/u.exec(text);
+  if (apiCode && apiCode[1] !== '0') return `api_${apiCode[1]}`;
+  return 'cli_error';
+}
+
+function failureResult(result, { sending }) {
+  const error = classifyFailure(result);
+  const details = {
+    keychain_unavailable: 'lark-cli 无法读取本机认证信息。',
+    auth_required: 'lark-cli 当前 bot 凭据无效、已过期或尚未登录。',
+    permission_denied: sending
+      ? '当前 bot 身份没有向指定账号发送消息的权限。'
+      : '当前 bot 身份无法读取刚发送消息的详情。',
+    timeout: sending
+      ? '发送等待超时，消息是否送达无法确认；请先核查，不要立即重发。'
+      : '读取消息链接超时。',
+    cli_unavailable: '无法执行本机 lark-cli。',
+    cli_error: sending ? 'lark-cli 发送失败。' : 'lark-cli 消息详情读取失败。',
+  };
+  return {
+    error,
+    diagnostic: details[error],
+    ...(sending ? { send_status: error === 'timeout' ? 'unknown' : 'failed' } : {}),
+  };
+}
+
+function parseCliJson(value) {
+  const text = String(value || '').trim();
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {}
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  try {
+    return JSON.parse(text.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+}
+
+function findStringField(value, names, depth = 0) {
+  if (depth > 12 || value == null || typeof value !== 'object') return null;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = findStringField(item, names, depth + 1);
+      if (found) return found;
+    }
+    return null;
+  }
+  for (const name of names) {
+    if (typeof value[name] === 'string' && value[name].length > 0) return value[name];
+  }
+  for (const nested of Object.values(value)) {
+    const found = findStringField(nested, names, depth + 1);
+    if (found) return found;
+  }
+  return null;
+}
+
+function safeMessageId(value) {
+  return typeof value === 'string' && /^om_[A-Za-z0-9_-]{1,200}$/u.test(value) ? value : null;
+}
+
+function safeAppLink(value) {
+  if (typeof value !== 'string' || value.length > 4096) return null;
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase();
+    const allowed = ALLOWED_DOMAIN_ROOTS.some((root) => host === root || host.endsWith(`.${root}`));
+    if (url.protocol !== 'https:' || url.username || url.password || !allowed) return null;
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+function invalidInput(diagnostic) {
+  return { ok: false, source: 'lark-cli', error: 'invalid_input', diagnostic };
+}
+
+function validIdempotencyKey(value) {
+  return value === undefined
+    || (typeof value === 'string' && /^[A-Za-z0-9._:-]{1,50}$/u.test(value));
+}
+
+function validTimeout(timeoutMs) {
+  return Number.isFinite(timeoutMs) && timeoutMs >= 1 && timeoutMs <= MAX_TIMEOUT_MS;
+}
+
+/**
+ * 共用的发送 + 消息链接回填流程。
+ *
+ * Markdown 与卡片只有 `--markdown` / `--msg-type interactive --content` 这一处差别，
+ * 其余（失败分类、超时语义、链接查询）必须完全一致，否则两条通道会出现「一边
+ * 如实报 unknown、另一边假装成功」的不一致。
+ */
+async function sendToSelf({
+  flag, payload, idempotency_key, runCli, cliPath, timeoutMs,
+}) {
+  const sendArgs = [
+    'im', '+messages-send',
+    '--user-id', SELF_OPEN_ID,
+    '--as', 'bot',
+    ...flag,
+    '-',
+    '--json',
+  ];
+  if (idempotency_key !== undefined) sendArgs.push('--idempotency-key', idempotency_key);
+
+  let sendResult;
+  try {
+    sendResult = await runCli(sendArgs, {
+      cliPath, input: payload, timeoutMs, maxOutputChars: MAX_OUTPUT_CHARS,
+    });
+  } catch (error) {
+    sendResult = {
+      exitCode: null,
+      stdout: '',
+      stderr: '',
+      timedOut: error?.code === 'ETIMEDOUT' || error?.code === 'TIMEOUT',
+      spawnErrorCode: error?.code === 'ENOENT' ? 'ENOENT' : null,
+    };
+  }
+
+  if (sendResult?.timedOut || sendResult?.spawnErrorCode || sendResult?.exitCode !== 0) {
+    const failure = failureResult(sendResult, { sending: true });
+    return {
+      ok: false,
+      source: 'lark-cli',
+      message_id: null,
+      message_app_link: null,
+      ...failure,
+    };
+  }
+
+  const sendJson = parseCliJson(sendResult.stdout);
+  const messageId = safeMessageId(findStringField(sendJson, ['message_id']));
+  let appLink = safeAppLink(findStringField(sendJson, ['message_app_link', 'app_link']));
+  let lookup = appLink ? 'available' : 'unavailable';
+  let lookupError;
+
+  if (!appLink && messageId) {
+    let lookupResult;
+    try {
+      lookupResult = await runCli([
+        'im', '+messages-mget',
+        '--message-ids', messageId,
+        '--as', 'bot',
+        '--json',
+      ], { cliPath, timeoutMs: Math.min(timeoutMs, 8_000), maxOutputChars: MAX_OUTPUT_CHARS });
+    } catch (error) {
+      lookupResult = {
+        exitCode: null,
+        stdout: '',
+        stderr: '',
+        timedOut: error?.code === 'ETIMEDOUT' || error?.code === 'TIMEOUT',
+        spawnErrorCode: error?.code === 'ENOENT' ? 'ENOENT' : null,
+      };
+    }
+    if (lookupResult?.timedOut || lookupResult?.spawnErrorCode || lookupResult?.exitCode !== 0) {
+      lookup = 'failed';
+      lookupError = classifyFailure(lookupResult);
+    } else {
+      const mgetJson = parseCliJson(lookupResult.stdout);
+      appLink = safeAppLink(findStringField(mgetJson, ['message_app_link', 'app_link']));
+      lookup = appLink ? 'available' : 'unavailable';
+    }
+  }
+
+  return {
+    ok: true,
+    source: 'lark-cli',
+    send_status: 'sent',
+    message_id: messageId,
+    message_app_link: appLink,
+    message_app_link_lookup: lookup,
+    ...(lookupError ? { message_app_link_error: lookupError } : {}),
+  };
+}
+
+/** Send one explicitly requested Markdown draft to the fixed current-user account. */
+export async function sendFeishuSelfDraft(input = {}, {
+  runCli = executeLarkCli,
+  cliPath = DEFAULT_LARK_CLI_PATH,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+} = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)
+    || Object.keys(input).some((key) => !['markdown', 'idempotency_key'].includes(key))) {
+    return invalidInput('仅接受 markdown 和可选的 idempotency_key。');
+  }
+  const { markdown, idempotency_key } = input;
+  if (typeof markdown !== 'string' || markdown.trim().length === 0 || markdown.length > MAX_MARKDOWN_CHARS || markdown.includes('\0')) {
+    return invalidInput(`markdown 必须是非空文本，且不超过 ${MAX_MARKDOWN_CHARS} 个字符。`);
+  }
+  if (!validIdempotencyKey(idempotency_key)) {
+    return invalidInput('idempotency_key 仅支持 1 到 50 位字母、数字、点、下划线、冒号或连字符。');
+  }
+  if (!validTimeout(timeoutMs)) {
+    return invalidInput('发送超时必须在 1 到 20 秒之间。');
+  }
+  return sendToSelf({
+    flag: ['--markdown'], payload: markdown, idempotency_key, runCli, cliPath, timeoutMs,
+  });
+}
+
+const MAX_CARD_CHARS = 28_000;
+
+/**
+ * 发送一张已经构造好的 Interactive 卡片（Card 2.0 JSON）到同一个固定账号。
+ *
+ * 与 Markdown 通道共用同一套失败语义：超时是 `unknown`（不重发），CLI 报错才是
+ * `failed`。卡片 JSON 必须由调用方按 lark-im-card-create 工作流产出，本函数只负责
+ * 传输与结果归一化。
+ */
+export async function sendFeishuSelfCard(input = {}, {
+  runCli = executeLarkCli,
+  cliPath = DEFAULT_LARK_CLI_PATH,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+} = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)
+    || Object.keys(input).some((key) => !['card', 'idempotency_key'].includes(key))) {
+    return invalidInput('仅接受 card 和可选的 idempotency_key。');
+  }
+  const { card, idempotency_key } = input;
+  if (!card || typeof card !== 'object' || Array.isArray(card) || card.schema !== '2.0') {
+    return invalidInput('card 必须是 schema 为 "2.0" 的卡片对象。');
+  }
+  let content;
+  try {
+    content = JSON.stringify(card);
+  } catch {
+    return invalidInput('card 无法序列化为 JSON。');
+  }
+  if (content.length > MAX_CARD_CHARS || content.includes('\0')) {
+    return invalidInput(`卡片 JSON 超过 ${MAX_CARD_CHARS} 字符或含非法字符。`);
+  }
+  if (!validIdempotencyKey(idempotency_key)) {
+    return invalidInput('idempotency_key 仅支持 1 到 50 位字母、数字、点、下划线、冒号或连字符。');
+  }
+  if (!validTimeout(timeoutMs)) {
+    return invalidInput('发送超时必须在 1 到 20 秒之间。');
+  }
+  return sendToSelf({
+    flag: ['--msg-type', 'interactive', '--content'],
+    payload: content,
+    idempotency_key,
+    runCli,
+    cliPath,
+    timeoutMs,
+  });
+}
+
+/**
+ * 按 message_id 原地改一张已发送的卡片。
+ *
+ * 这条路径**不需要**回调事件带回来的延迟更新 token，所以不受「30 分钟 / 只能用
+ * 两次」的限制，也不受重复回调里 token 被前一次用掉的影响。只要消息还在（14 天
+ * 内、且是本 bot 发的）就能改。审批结果回写优先走这里，token 只是退路。
+ */
+export async function patchFeishuCardMessage(input = {}, {
+  runCli = executeLarkCli,
+  cliPath = DEFAULT_LARK_CLI_PATH,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+} = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)
+    || Object.keys(input).some((key) => !['message_id', 'card'].includes(key))) {
+    return { ok: false, error: 'invalid_input' };
+  }
+  const { message_id, card } = input;
+  if (typeof message_id !== 'string' || !/^om_[A-Za-z0-9_-]{1,200}$/u.test(message_id)) {
+    return { ok: false, error: 'invalid_message_id' };
+  }
+  if (!card || typeof card !== 'object' || Array.isArray(card)) {
+    return { ok: false, error: 'invalid_card' };
+  }
+  if (!validTimeout(timeoutMs)) return { ok: false, error: 'invalid_timeout' };
+
+  let data;
+  try {
+    // patch 的 content 是**字符串化**的卡片 JSON，套一层再序列化。
+    data = JSON.stringify({ content: JSON.stringify(card) });
+  } catch {
+    return { ok: false, error: 'invalid_card' };
+  }
+  if (data.length > MAX_CARD_CHARS) return { ok: false, error: 'card_too_large' };
+
+  let result;
+  try {
+    result = await runCli([
+      'api', 'PATCH', `/open-apis/im/v1/messages/${message_id}`,
+      '--as', 'bot',
+      '--data', data,
+      '--json',
+    ], { cliPath, timeoutMs, maxOutputChars: MAX_OUTPUT_CHARS });
+  } catch (error) {
+    result = {
+      exitCode: null,
+      stdout: '',
+      stderr: '',
+      timedOut: error?.code === 'ETIMEDOUT' || error?.code === 'TIMEOUT',
+      spawnErrorCode: error?.code === 'ENOENT' ? 'ENOENT' : null,
+    };
+  }
+  if (result?.timedOut || result?.spawnErrorCode || result?.exitCode !== 0) {
+    return { ok: false, error: classifyFailure(result) };
+  }
+  const parsed = parseCliJson(result.stdout);
+  if (parsed && typeof parsed.code === 'number' && parsed.code !== 0) {
+    return { ok: false, error: `api_${parsed.code}` };
+  }
+  return { ok: true };
+}
+
+/**
+ * 用事件带回来的延迟更新 token 原地改一张已发送的卡片。
+ *
+ * 官方约束：token 30 分钟内有效、最多用 2 次，且必须提交**完整**新卡 JSON。
+ * 更新失败不影响已经做出的审批决定，所以这里只返回结果，不抛错。
+ */
+export async function updateFeishuCard(input = {}, {
+  runCli = executeLarkCli,
+  cliPath = DEFAULT_LARK_CLI_PATH,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+} = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)
+    || Object.keys(input).some((key) => !['token', 'card', 'open_ids'].includes(key))) {
+    return { ok: false, error: 'invalid_input' };
+  }
+  const { token, card, open_ids } = input;
+  if (typeof token !== 'string' || token.length === 0 || token.length > 4096 || /[\s\u0000-\u001f]/u.test(token)) {
+    return { ok: false, error: 'invalid_token' };
+  }
+  if (!card || typeof card !== 'object' || Array.isArray(card)) {
+    return { ok: false, error: 'invalid_card' };
+  }
+  if (open_ids !== undefined
+    && (!Array.isArray(open_ids) || open_ids.some((id) => typeof id !== 'string' || !/^ou_[A-Za-z0-9_-]+$/u.test(id)))) {
+    return { ok: false, error: 'invalid_open_ids' };
+  }
+  if (!validTimeout(timeoutMs)) return { ok: false, error: 'invalid_timeout' };
+
+  let data;
+  try {
+    data = JSON.stringify({
+      token,
+      card: open_ids ? { ...card, open_ids } : card,
+    });
+  } catch {
+    return { ok: false, error: 'invalid_card' };
+  }
+  if (data.length > MAX_CARD_CHARS) return { ok: false, error: 'card_too_large' };
+
+  let result;
+  try {
+    result = await runCli([
+      'api', 'POST', '/open-apis/interactive/v1/card/update',
+      '--as', 'bot',
+      '--data', data,
+      '--json',
+    ], { cliPath, timeoutMs, maxOutputChars: MAX_OUTPUT_CHARS });
+  } catch (error) {
+    result = {
+      exitCode: null,
+      stdout: '',
+      stderr: '',
+      timedOut: error?.code === 'ETIMEDOUT' || error?.code === 'TIMEOUT',
+      spawnErrorCode: error?.code === 'ENOENT' ? 'ENOENT' : null,
+    };
+  }
+  if (result?.timedOut || result?.spawnErrorCode || result?.exitCode !== 0) {
+    return { ok: false, error: classifyFailure(result) };
+  }
+  const parsed = parseCliJson(result.stdout);
+  if (parsed && typeof parsed.code === 'number' && parsed.code !== 0) {
+    return { ok: false, error: `api_${parsed.code}` };
+  }
+  return { ok: true };
+}
+
+

@@ -1,0 +1,213 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { conversationScopeCovers } from './aionui-conversation-scope.mjs';
+
+export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+const CONFIG_FILE = path.join(ROOT, 'bridge.config.json');
+
+const DEFAULTS = {
+  host: '127.0.0.1',
+  port: 8765,
+  basePath: '',
+  dataDir: 'data',
+  defaultWorkspace: 'workspaces/demo-research',
+  allowedWorkspaceRoots: ['workspaces'],
+  auth: {
+    token: '',
+    // ChatGPT 的“无鉴权”自定义连接器无法发送 Authorization 头时，可改为
+    // 使用不可猜测的 URL 路径（/mcp/<secret>）并把 allowNoAuth 设为 false。
+    allowNoAuth: false,
+    secretPath: '',
+  },
+  codex: {
+    command: 'codex',
+    sandbox: 'danger-full-access',
+    autoApprove: true,
+    networkAccess: true,
+    model: null,
+    extraArgs: [],
+    env: {},
+  },
+  execution: {
+    backend: 'aionui',
+    timeoutSeconds: 1800,
+    maxTimeoutSeconds: 7200,
+    maxConcurrentPerWorkspace: 1,
+    maxOutputEvents: 5000,
+  },
+  aionui: {
+    helperCommand: null,
+    pollIntervalMs: 1200,
+    approvalTimeoutSeconds: 3600,
+  },
+  // Multica CLI 通道：mika 执行目标用它派发/轮询/取消。
+  //
+  // profile 与 workspaceId 必须显式写死在这里：LaunchAgent 启动的进程没有
+  // `MULTICA_*` 环境变量，CLI 在这种环境下会以退出码 0 输出「No server
+  // configured」。凭据本身不落在这份配置里——token 由 CLI profile 自己的
+  // config.json 持有。
+  multica: {
+    profile: 'desktop-agent.jjput.com-3000',
+    workspaceId: 'bfeb8276-4200-4429-92fa-358ddb83b2ea',
+    cliPath: null,
+    timeoutMs: 30_000,
+    retries: 1,
+    retryBaseMs: 400,
+    // 派发后的轮询节奏与上限。run 从评论写入到出现通常几秒；`--active` 查询
+    // 本身也要 90ms 左右，所以 3 秒一次既不会漏掉短 run，也不会把 CLI 打满。
+    pollIntervalMs: 3000,
+    dispatchTimeoutSeconds: 120,
+    runTimeoutSeconds: 1800,
+    // 「新建 Mika 目标」时的建单默认值。全部显式写在这里，不留给 CLI 默认：
+    //
+    //   - assignee：必须显式指定。Multica 上一条没有 assignee 的 issue 永远不会
+    //     因为评论而跑起来（实测：无 assignee + 人写评论 → 没有 run），那样绑
+    //     上去的对话每条任务都会静默失败。默认是 Mika 本 agent。
+    //   - status：`backlog`。赋给 agent 的 issue 在非 backlog 状态创建时会立刻
+    //     触发一轮 run（`issue_assignment`），而建单本身不是一次任务；`backlog`
+    //     恰好只挡住「赋值触发」，人写的派发评论仍然会触发 run（实测过）。
+    //   - project：新建 issue 归到哪个项目。留空就建在工作区根上，不猜。
+    //   - priority：不设，交给用户在看板上调整。
+    //   - 描述模板：写明这是从 ChatGPT 对话绑定出来、由 Bridge 派发的目标。
+    targetDefaults: {
+      assigneeId: '64684ed7-426b-475b-9593-f7b7a2fcced0',
+      projectId: null,
+      status: 'backlog',
+      priority: null,
+      describe: '由 ChatGPT 对话经本机 Bridge 绑定为 Mika 执行目标。任务的每一轮以评论形式派发到本 issue。',
+    },
+  },
+  agentLoop: {
+    mode: 'mock',
+    realReviewEnabled: false,
+    autoContinueEnabled: false,
+    // ChatGPT 原生审查：结论来自 ChatGPT 在真实对话里的回复，不调用本地模型。
+    // 三个开关相互独立——只开这一个不会产生任何模型费用，也不会让本地 Reviewer
+    // 被启用。默认全关：没有显式登记的任务永远不会被要求回填审查工件。
+    chatgptReviewEnabled: false,
+    chatgptReviewAutoContinue: false,
+    chatgptReviewTimeoutMinutes: 180,
+    maxRounds: 3,
+    maxConcurrent: 1,
+    maxReviews: 100,
+    maxPaidCalls: 0,
+    reviewerProjectKey: 'agent-loop-reviewer',
+    reviewerAgent: 'codex',
+    reviewerTimeoutSeconds: 300,
+    workspaceAllowlist: [],
+    allowedProjectKeys: [],
+  },
+  approvalFeishuNotifications: {
+    enabled: false,
+    cliPath: '/Users/example/.local/bin/lark-cli',
+    pollIntervalMs: 15_000,
+    maxWatchMs: 21_600_000,
+    retryCount: 2,
+    retryBaseMs: 500,
+    workspaceAllowlist: [],
+    // 开启后审批通知发成可点击的卡片，并在飞书里直接完成批准/拒绝。
+    // 前提：飞书开发者后台已订阅 card.action.trigger 回调，否则卡片会自动退化为
+    // 「请去 AionUi 处理」的纯通知——不会出现点了没反应的按钮。
+    cardActions: false,
+  },
+  // ChatGPT ↔ AionUi 多轮协同的停摆提醒。和上面的审批通知是两件独立的事：
+  // 审批通知负责「AionUi 在等人批操作」，这里负责「ChatGPT 回完一轮之后停了」。
+  // 默认关闭：新能力不能因为一次升级就开始往用户飞书里发消息。关闭时登记照收，
+  // 只是不发。
+  collaborationStallNotifications: {
+    enabled: false,
+    cliPath: '/Users/example/.local/bin/lark-cli',
+    pollIntervalMs: 60_000,
+    graceSeconds: 900,
+    retryCount: 1,
+    retryBaseMs: 500,
+    // 与 approvalFeishuNotifications.workspaceAllowlist 同义、互相独立：非空时
+    // 精确匹配工作目录。不配就用该对话绑定的工作目录，不额外放宽。
+    workspaceAllowlist: [],
+  },
+  artifacts: {
+    maxFiles: 200,
+    maxBytesPerFile: 5_000_000,
+    ignoreDirs: ['.git', 'node_modules', '.bridge', '.venv', '__pycache__', 'dist', '.next'],
+  },
+  mcp: {
+    path: '/mcp',
+    // Secure MCP Tunnel（以及多数 MCP 网关）对单次工具调用有几十秒的响应上限，
+    // 超时会直接返回 504。因此 wait_task 必须做成"短轮询"而不是长阻塞。
+    maxWaitSeconds: 15,
+  },
+};
+
+function deepMerge(base, patch) {
+  if (Array.isArray(patch)) return patch;
+  if (patch && typeof patch === 'object') {
+    const out = { ...(base && typeof base === 'object' ? base : {}) };
+    for (const [k, v] of Object.entries(patch)) out[k] = deepMerge(out[k], v);
+    return out;
+  }
+  return patch === undefined ? base : patch;
+}
+
+export function resolvePath(p, root = ROOT) {
+  if (!p) return p;
+  return path.isAbsolute(p) ? p : path.resolve(root, p);
+}
+
+export function loadConfig({ create = true } = {}) {
+  let raw = null;
+  if (fs.existsSync(CONFIG_FILE)) {
+    raw = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+  }
+
+  let cfg = deepMerge(DEFAULTS, raw || {});
+  let changed = !raw;
+
+  if (!cfg.auth.token) {
+    cfg.auth.token = crypto.randomBytes(24).toString('hex');
+    changed = true;
+  }
+  if (!cfg.auth.secretPath) {
+    cfg.auth.secretPath = crypto.randomBytes(16).toString('hex');
+    changed = true;
+  }
+
+  if (changed && create) {
+    // 首次运行时固化 token，后续重启保持不变。
+    const toWrite = {
+      ...cfg,
+      dataDir: path.relative(ROOT, resolvePath(cfg.dataDir)) || cfg.dataDir,
+      defaultWorkspace: path.relative(ROOT, resolvePath(cfg.defaultWorkspace)) || cfg.defaultWorkspace,
+      allowedWorkspaceRoots: cfg.allowedWorkspaceRoots.map(
+        (p) => path.relative(ROOT, resolvePath(p)) || '.'
+      ),
+    };
+    fs.writeFileSync(CONFIG_FILE, JSON.stringify(toWrite, null, 2) + '\n', { mode: 0o600 });
+  }
+
+  cfg.root = ROOT;
+  cfg.configFile = CONFIG_FILE;
+  cfg.dataDir = resolvePath(cfg.dataDir);
+  cfg.defaultWorkspace = resolvePath(cfg.defaultWorkspace);
+  cfg.allowedWorkspaceRoots = (cfg.allowedWorkspaceRoots || []).map((p) => resolvePath(p));
+  // AionUi 自动创建的会话目录范围授权（`node bridge.mjs grant-conversation-scope`）。
+  // 它只解释「这个配对用户的会话目录」，不是白名单条目：缺失、格式不符、用户
+  // 或真实根对不上都会让它整条失效，外部目录照旧只能靠 allowedWorkspaceRoots。
+  cfg.aionuiConversationScope = raw?.aionuiConversationScope && typeof raw.aionuiConversationScope === 'object'
+    ? raw.aionuiConversationScope : null;
+  fs.mkdirSync(cfg.dataDir, { recursive: true });
+  fs.mkdirSync(path.join(cfg.dataDir, 'tasks'), { recursive: true });
+  return cfg;
+}
+
+export function isWorkspaceAllowed(cfg, workspace) {
+  const ws = path.resolve(workspace);
+  if (cfg.allowedWorkspaceRoots.some(
+    (root) => ws === path.resolve(root) || ws.startsWith(path.resolve(root) + path.sep)
+  )) return true;
+  // 范围授权只覆盖 AionUi 自动创建的会话目录本身，且按真实路径判定：区内的
+  // 子目录、指向区外的符号链接都不算。外部自定义目录不经过这里。
+  return conversationScopeCovers(cfg.aionuiConversationScope, ws);
+}

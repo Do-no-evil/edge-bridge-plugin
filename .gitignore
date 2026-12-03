@@ -1,3 +1,12 @@
 .DS_Store
 *.log
 node_modules/
+
+# 运行时数据与本地凭据（不随代码入库）
+data/
+.bridge/
+bridge.config.json
+# demo 工作目录需要有实体目录：测试在其下建临时子目录
+workspaces/*
+!workspaces/demo-research/
+!workspaces/demo-research/.gitkeep

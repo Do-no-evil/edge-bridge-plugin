@@ -1,0 +1,22 @@
+{
+  "name": "chatgpt-aion-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "ChatGPT 网页版 ↔ AionUi/Codex 的轻量任务中转桥（本地 MCP/HTTP，无第三方依赖）",
+  "bin": {
+    "bridge": "./bridge.mjs"
+  },
+  "scripts": {
+    "init": "node bridge.mjs init",
+    "serve": "node bridge.mjs serve",
+    "doctor": "node bridge.mjs doctor",
+    "test:mcp": "node test/mcp-client.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "feishu-docx-publish": "node scripts/feishu-docx-publish.mjs",
+    "feishu-docx-delegation": "node scripts/feishu-docx-delegation.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
