@@ -65,6 +65,23 @@ const DEFAULTS = {
     pollIntervalMs: 3000,
     dispatchTimeoutSeconds: 120,
     runTimeoutSeconds: 1800,
+    // 跨机器文件互传：执行方（Multica agent）不一定和 Bridge 在同一台机器上。
+    //   - uploadInputFiles：派发时把输入文件作为评论附件上传；
+    //   - downloadResultFiles：run 结束后把执行方结果评论上的附件下载到
+    //     `<工作目录>/mika-results/<任务ID>/`，按普通产物登记回传。
+    uploadInputFiles: true,
+    downloadResultFiles: true,
+    maxResultFiles: 20,
+    maxResultFileBytes: 100 * 1024 * 1024,
+    // 执行方主动发起：轮询已绑定的 mika issue，把 agent 发的、以 [→ChatGPT]
+    // 开头的评论投递进绑定的 ChatGPT 对话。maxPerHour 是每条对话的上限，
+    // 防止两边互相触发形成死循环。
+    agentInitiated: {
+      enabled: true,
+      pollIntervalMs: 15_000,
+      marker: '[→ChatGPT]',
+      maxPerHour: 6,
+    },
     // 「新建 Mika 目标」时的建单默认值。全部显式写在这里，不留给 CLI 默认：
     //
     //   - assignee：必须显式指定。Multica 上一条没有 assignee 的 issue 永远不会

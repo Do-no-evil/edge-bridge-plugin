@@ -15,6 +15,7 @@ import {
   createBrowserReturnPairingCode, createBrowserReturnServer,
 } from '../src/browser-return.mjs';
 import { buildMikaTaskPrompt } from '../src/prompts.mjs';
+import { MikaInbox, stripMarker } from '../src/mika-inbox.mjs';
 import { renderReturnMessage, isReturnMessage } from '../extensions/chatgpt-aion-return/return-template.mjs';
 
 /**
@@ -1763,4 +1764,245 @@ test('the mika return message reports the artifact count instead of only a self-
     goal: '写一份报告', artifacts: task.artifacts,
   });
   assert.match(message, /1 个：reports\/analysis\.md/u, '交付物必须点名，否则上游不知道该取哪个文件');
+});
+
+
+// ---------------------------------------------------------------------------
+// 跨机器协同：执行方（Multica agent）不在 Bridge 本机
+//
+// 1. ChatGPT → Mika 的输入文件随派发评论作为附件上传；
+// 2. Mika 挂在结果评论上的附件被下载回工作目录，按本轮产物登记；
+// 3. Mika 发的 [→ChatGPT] 评论被登记成一条已完成的 mika 任务，走既有回传链路。
+// ---------------------------------------------------------------------------
+
+const AGENT_REPLY_ID = '01a231d3-0000-7000-8000-000000000001';
+const ATTACHMENT_ID = '01a231d3-0000-7000-8000-0000000000a1';
+const AGENT_MSG_ID = '01a231d4-0000-7000-8000-000000000002';
+
+test('postComment uploads each attachment with its own --attachment flag', async () => {
+  const seen = [];
+  const client = createMulticaClient({
+    cfg: { multica: { profile: 'p', workspaceId: 'w', retries: 0 } },
+    run: async (args) => {
+      seen.push(args);
+      return { exitCode: 0, stdout: JSON.stringify({ id: COMMENT_ID }), stderr: '' };
+    },
+  });
+  const file = path.join(os.tmpdir(), 'bridge-dispatch.md');
+  await client.postComment(ISSUE_ID, { contentFile: file, attachments: ['/abs/a.txt', '/abs/b.pdf'] });
+  const args = seen[0];
+  const flags = args.map((v, i) => (v === '--attachment' ? args[i + 1] : null)).filter(Boolean);
+  assert.deepEqual(flags, ['/abs/a.txt', '/abs/b.pdf']);
+  assert.ok(args.includes('--allow-external-file'));
+});
+
+test('downloadAttachment parses the CLI result even with a leading status line', async () => {
+  const client = createMulticaClient({
+    cfg: { multica: { profile: 'p', workspaceId: 'w', retries: 0 } },
+    run: async (args) => {
+      assert.deepEqual(args.slice(-4), ['download', ATTACHMENT_ID, '-o', path.resolve('/tmp/x')]);
+      return {
+        exitCode: 0,
+        stdout: `Downloaded: /tmp/x/r.md\n${JSON.stringify({ id: ATTACHMENT_ID, filename: 'r.md', path: '/tmp/x/r.md', size: '3' })}`,
+        stderr: '',
+      };
+    },
+  });
+  const got = await client.downloadAttachment(ATTACHMENT_ID, { dir: '/tmp/x' });
+  assert.equal(got.path, '/tmp/x/r.md');
+});
+
+test('mika dispatch uploads the input files as comment attachments', async (t) => {
+  const root = tmpRoot(t, 'mika-input-attach-');
+  const workspace = path.join(root, 'workspace');
+  let posted = null;
+  const fake = fakeMultica({
+    listRuns: () => [runRecord()],
+    postComment: (id, opts) => { posted = opts; return { id: COMMENT_ID }; },
+  });
+  const manager = managerWith(root, fake);
+  manager.__bindings = { [CHAT]: mikaBinding({ workspace }) };
+  const committed = await uploadInputFile(manager, workspace, Buffer.from('remote agent must get this'));
+  const task = submitDetached(manager, {
+    backend: 'aionui', chatgpt_conversation_id: CHAT, prompt: '读附件', workspace,
+    input_files: [committed.transfer.transfer_id],
+  });
+
+  await manager._run(task);
+
+  assert.equal(posted.attachments.length, 1);
+  assert.ok(path.isAbsolute(posted.attachments[0]));
+  assert.equal(fs.readFileSync(posted.attachments[0], 'utf8'), 'remote agent must get this');
+  const content = fs.readFileSync(posted.contentFile, 'utf8');
+  assert.match(content, /multica attachment download/u, '要告诉远端执行方怎么取附件');
+});
+
+test('input files are not uploaded when uploadInputFiles is off', async (t) => {
+  const root = tmpRoot(t, 'mika-input-noattach-');
+  const workspace = path.join(root, 'workspace');
+  let posted = null;
+  const fake = fakeMultica({
+    listRuns: () => [runRecord()],
+    postComment: (id, opts) => { posted = opts; return { id: COMMENT_ID }; },
+  });
+  const manager = managerWith(root, fake, { multica: { uploadInputFiles: false } });
+  manager.__bindings = { [CHAT]: mikaBinding({ workspace }) };
+  const committed = await uploadInputFile(manager, workspace, Buffer.from('x'));
+  const task = submitDetached(manager, {
+    backend: 'aionui', chatgpt_conversation_id: CHAT, prompt: '读附件', workspace,
+    input_files: [committed.transfer.transfer_id],
+  });
+  await manager._run(task);
+  assert.deepEqual(posted.attachments, []);
+});
+
+test('attachments on the agent reply come back as artifacts of the round', async (t) => {
+  const root = tmpRoot(t, 'mika-result-files-');
+  const workspace = path.join(root, 'workspace');
+  const downloads = [];
+  const fake = fakeMultica({ listRuns: () => [runRecord()] });
+  fake.client.listIssueComments = async () => [
+    { id: COMMENT_ID, author_type: 'member', parent_id: null, attachments: [] },
+    {
+      id: AGENT_REPLY_ID, author_type: 'agent', parent_id: COMMENT_ID, created_at: new Date().toISOString(),
+      attachments: [{ id: ATTACHMENT_ID, filename: 'report.md', size_bytes: 5 }],
+    },
+    // 人写在同一线程下的附件不算本轮产出。
+    {
+      id: '01a231d3-0000-7000-8000-000000000009', author_type: 'member', parent_id: COMMENT_ID,
+      attachments: [{ id: '01a231d3-0000-7000-8000-0000000000b9', filename: 'human.png', size_bytes: 5 }],
+    },
+  ];
+  fake.client.downloadAttachment = async (id, { dir }) => {
+    downloads.push(id);
+    const file = path.join(dir, 'report.md');
+    fs.writeFileSync(file, 'hello');
+    return { id, filename: 'report.md', path: file, size: '5' };
+  };
+  const manager = managerWith(root, fake);
+  manager.__bindings = { [CHAT]: mikaBinding({ workspace }) };
+  const task = submitDetached(manager, {
+    backend: 'aionui', chatgpt_conversation_id: CHAT, prompt: '写报告', workspace,
+  });
+
+  await manager._run(task);
+
+  assert.deepEqual(downloads, [ATTACHMENT_ID]);
+  assert.equal(task.status, 'completed');
+  const rel = path.join('mika-results', task.id, 'report.md');
+  assert.equal(task.mika_result_files[0].path, rel);
+  assert.ok(task.artifacts.some((a) => a.path === rel), `产物里要有下载回来的文件：${JSON.stringify(task.artifacts)}`);
+});
+
+test('a failed result-file download keeps the round completed and records why', async (t) => {
+  const root = tmpRoot(t, 'mika-result-files-fail-');
+  const workspace = path.join(root, 'workspace');
+  const fake = fakeMultica({ listRuns: () => [runRecord()] });
+  fake.client.listIssueComments = async () => { throw new MulticaError('timeout', 'slow', { temporary: true }); };
+  fake.client.downloadAttachment = async () => assert.fail('不该下载');
+  const manager = managerWith(root, fake);
+  manager.__bindings = { [CHAT]: mikaBinding({ workspace }) };
+  const task = submitDetached(manager, {
+    backend: 'aionui', chatgpt_conversation_id: CHAT, prompt: '写报告', workspace,
+  });
+  await manager._run(task);
+  assert.equal(task.status, 'completed');
+  assert.match(task.mika_result_files_error, /timeout/u);
+});
+
+test('stripMarker only accepts messages that start with the marker', () => {
+  assert.equal(stripMarker('[→ChatGPT] 请复核'), '请复核');
+  assert.equal(stripMarker('  [->ChatGPT]\n问题'), '问题');
+  assert.equal(stripMarker('结果里提到 [→ChatGPT]'), null);
+  assert.equal(stripMarker('[BRIDGE TASK x | ROUND 1]'), null);
+});
+
+function inboxFixture(t, comments, { cfgMultica = {} } = {}) {
+  const root = tmpRoot(t, 'mika-inbox-');
+  const workspace = path.join(root, 'workspace');
+  const fake = fakeMultica();
+  fake.client.listIssueComments = async () => comments;
+  fake.client.downloadAttachment = async (id, { dir }) => {
+    const file = path.join(dir, 'from-mika.txt');
+    fs.writeFileSync(file, 'data');
+    return { id, filename: 'from-mika.txt', path: file, size: '4' };
+  };
+  const manager = managerWith(root, fake, { multica: cfgMultica });
+  const binding = mikaBinding({ workspace, overrides: { created_at: '2026-12-03T00:00:00Z' } });
+  const broker = { state: { bindings: { [binding.binding_id]: binding } } };
+  const inbox = new MikaInbox({ cfg: manager.cfg, manager, broker });
+  return { inbox, manager, binding, workspace };
+}
+
+function agentComment(id, content, extra = {}) {
+  return {
+    id, author_type: 'agent', content, parent_id: null,
+    created_at: '2026-12-03T08:00:00Z', attachments: [], ...extra,
+  };
+}
+
+test('an agent [→ChatGPT] comment becomes one returnable mika task', async (t) => {
+  const comments = [
+    agentComment(AGENT_MSG_ID, '[→ChatGPT] 请帮我复核附件里的方案', {
+      attachments: [{ id: ATTACHMENT_ID, filename: 'from-mika.txt', size_bytes: 4 }],
+    }),
+    // 成员写的、没有标记的、绑定之前的：都不算。
+    { ...agentComment('01a231d4-0000-7000-8000-000000000003', '[→ChatGPT] 人写的'), author_type: 'member' },
+    agentComment('01a231d4-0000-7000-8000-000000000004', '普通结果评论'),
+    agentComment('01a231d4-0000-7000-8000-000000000005', '[→ChatGPT] 旧消息', { created_at: '2026-12-01T00:00:00Z' }),
+  ];
+  const { inbox, manager, binding } = inboxFixture(t, comments);
+  const events = [];
+  manager.on('task', (view) => events.push(view.task_id));
+
+  const report = await inbox.tick();
+
+  assert.equal(report.delivered.length, 1);
+  const task = manager.store.get(`mikamsg_${AGENT_MSG_ID}`);
+  assert.ok(task);
+  assert.equal(task.status, 'completed');
+  assert.equal(task.target_type, 'mika');
+  assert.equal(task.conversation_id, ISSUE_ID);
+  assert.equal(task.chatgpt_conversation_id, CHAT);
+  assert.equal(task.project_key, binding.project_key);
+  assert.match(task.summary, /请帮我复核附件里的方案/u);
+  assert.match(task.summary, /submit_task/u, '要告诉 ChatGPT 怎么回复');
+  assert.ok(task.artifacts.some((a) => /from-mika\.txt$/u.test(a.path)));
+  assert.ok(events.includes(task.id), '要发出 task 事件，回传链路才会看到它');
+
+  // 回传链路的完成证据认这条任务。
+  const proof = mikaCompletionProof(task, binding);
+  assert.equal(proof.eligible, true);
+
+  // 再读一遍不会重复登记。
+  const again = await inbox.tick();
+  assert.equal(again.delivered.length, 0);
+});
+
+test('agent-initiated messages are rate limited per conversation', async (t) => {
+  const comments = Array.from({ length: 4 }, (_, i) => agentComment(
+    `01a231d5-0000-7000-8000-00000000000${i}`, `[→ChatGPT] 第 ${i} 条`,
+    { created_at: `2026-12-03T08:0${i}:00Z` },
+  ));
+  const { inbox } = inboxFixture(t, comments, { cfgMultica: { agentInitiated: { maxPerHour: 2 } } });
+  const report = await inbox.tick();
+  assert.equal(report.delivered.length, 2);
+  assert.equal(report.skipped.length, 2);
+  assert.ok(report.skipped.every((s) => s.reason === 'rate_limited'));
+});
+
+test('the inbox does nothing when agent-initiated delivery is disabled', async (t) => {
+  const { inbox } = inboxFixture(t, [agentComment(AGENT_MSG_ID, '[→ChatGPT] hi')],
+    { cfgMultica: { agentInitiated: { enabled: false } } });
+  const report = await inbox.tick();
+  assert.equal(report.delivered.length, 0);
+  assert.equal(inbox.start(), false);
+});
+
+test('the dispatch prompt tells the agent how to return files and how to reach ChatGPT', () => {
+  const prompt = buildMikaTaskPrompt({
+    task: { id: 'task_x' }, prompt: 'p', round: 1, workspace: '/w',
+  });
+  assert.match(prompt, /附件/u);
+  assert.match(prompt, /\[→ChatGPT\]/u);
 });
