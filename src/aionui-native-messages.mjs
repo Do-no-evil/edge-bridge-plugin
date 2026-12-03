@@ -829,6 +829,16 @@ function collectTurnToolCalls(items) {
   return calls;
 }
 
+function activityMarker(items) {
+  const last = items.length ? items[items.length - 1] : null;
+  const id = String(last?.id ?? last?.msg_id ?? '').slice(0, 128);
+  const status = typeof last?.status === 'string' ? last.status.slice(0, 32)
+    : typeof last?.content?.status === 'string' ? last.content.status.slice(0, 32) : '';
+  const body = last?.content?.content ?? last?.content ?? '';
+  const size = typeof body === 'string' ? body.length : JSON.stringify(body ?? '').length;
+  return `${items.length}:${id}:${status}:${size}`;
+}
+
 /** Read progress after the accepted user message in one native ACP/Codex conversation. */
 export async function readNativeTurnProgress({
   conversationId,
@@ -961,6 +971,11 @@ export async function readNativeTurnProgress({
       // 本轮 agent 真的调用过的工具名，用于核对执行痕迹——只取名字，不取
       // 参数与输出。
       turn_tool_calls: collectTurnToolCalls(afterAnchor),
+      // 回合是否还在推进的指纹：锚点之后的条目数 + 最新一条的 id/状态/正文长度。
+      // runtime_state 长时间停在 running 时，Bridge 靠它区分「长任务」和
+      // 「原生侧已经不动了」（RUIJIE-170：一个回合 running 一个多小时毫无变化，
+      // 占着会话锁让后面的任务全部排队）。只是指纹，不含任何正文。
+      activity_marker: activityMarker(afterAnchor),
     };
   } catch (error) {
     return publicError(error);

@@ -502,6 +502,8 @@ test("confirms the reply after its accepted message ID, independent of backend t
     intervening_user_message: false,
     // 本轮没有工具调用时如实回空数组，不能省略字段。
     turn_tool_calls: [],
+    // 锚点之后 1 条；最新一条 id/状态/正文长度。
+    activity_marker: "1:assistant_1:finish:20",
   });
   assert.equal(calls.length, 2);
 });

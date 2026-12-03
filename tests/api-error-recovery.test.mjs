@@ -416,6 +416,69 @@ for (const [label, reading, code] of [
   });
 }
 
+// RUIJIE-170：task_20261203080843_6cc24d 的真实形态——runtime 一直 running、
+// 已确认 finish、回合指纹一个多小时不变，软超时无限延长、占着会话锁。
+test('poll: running turn whose activity marker never changes past stallTimeoutSeconds converges to uncertain', { timeout: 10_000 }, async (t) => {
+  const stalled = {
+    ok: true, conversation_id: CONV, turn_id: TURN, msg_id: MSG,
+    runtime_state: 'running', awaiting_approval: false, pending_confirmation_count: 0,
+    turn_confirmed: true, intervening_user_message: false,
+    status: 'finish', last_assistant_text: '现在开始写 findings.md', turn_tool_calls: [],
+    activity_marker: '12:item_12:finish:20',
+  };
+  const fixture = makeFixture(t, { readProgress: async () => ({ ...stalled }) });
+  const task = acceptedRunningTask(fixture);
+  // 停滞起点在 2 小时前（随任务记录持久化，模拟重启前已经不动了）。
+  task.aionui_status = {
+    ...task.aionui_status,
+    activity_marker: stalled.activity_marker,
+    activity_changed_at: new Date(Date.now() - 2 * 3600_000).toISOString(),
+  };
+  fixture.manager.store.save(task);
+  fixture.manager.running.set(task.id, task);
+
+  await fixture.manager._pollPairedNativeTurn(task, CONV, TURN);
+
+  const done = fixture.manager.store.get(task.id);
+  assert.equal(done.status, 'failed');
+  assert.match(done.error, /FAILED_UNCERTAIN_NEEDS_MANUAL_RECONCILIATION/u);
+  assert.equal(done.aionui_status.native_error_code, 'NATIVE_TURN_STALLED');
+  assert.equal(fixture.manager.running.has(task.id), false, '锁已释放');
+  assert.equal(done.summary, null, '停滞不伪装成完成');
+});
+
+test('poll: a long running turn that keeps changing its activity marker is never treated as stalled', { timeout: 10_000 }, async (t) => {
+  let n = 0;
+  let finished = false;
+  const base = {
+    ok: true, conversation_id: CONV, turn_id: TURN, msg_id: MSG,
+    awaiting_approval: false, pending_confirmation_count: 0, intervening_user_message: false, turn_tool_calls: [],
+  };
+  const fixture = makeFixture(t, {
+    readProgress: async () => (finished
+      ? { ...base, runtime_state: 'idle', turn_confirmed: false, status: 'error', last_assistant_text: 'terminal' }
+      : { ...base, runtime_state: 'running', turn_confirmed: true, status: 'finish', last_assistant_text: 'step', activity_marker: `${++n}:item_${n}:finish:4` }),
+  });
+  const task = acceptedRunningTask(fixture);
+  // 旧指纹停在 2 小时前，但新读数的指纹已经不同：说明回合在推进，计时重置。
+  task.aionui_status = {
+    ...task.aionui_status,
+    activity_marker: 'stale',
+    activity_changed_at: new Date(Date.now() - 2 * 3600_000).toISOString(),
+  };
+  fixture.manager.store.save(task);
+  fixture.manager.running.set(task.id, task);
+
+  const poll = fixture.manager._pollPairedNativeTurn(task, CONV, TURN);
+  await new Promise((r) => setTimeout(r, 1500));
+  const stored = fixture.manager.store.get(task.id);
+  assert.equal(stored.status, 'running', '在推进的长回合不收口');
+  assert.notEqual(stored.aionui_status.native_error_code, 'NATIVE_TURN_STALLED');
+  assert.ok(Date.now() - Date.parse(stored.aionui_status.activity_changed_at) < 60_000, '指纹变化后计时重置');
+  finished = true;
+  await poll;
+});
+
 test('poll: approval interrupts idle-unverified counting (waiting_confirmation resets, never converges while waiting)', async (t) => {
   const base = { ok: true, conversation_id: CONV, turn_id: TURN, msg_id: MSG, pending_confirmation_count: 0, intervening_user_message: false, turn_tool_calls: [] };
   const approval = { ...base, runtime_state: 'waiting_confirmation', awaiting_approval: true, turn_confirmed: false, status: null, last_assistant_text: '', turn_tool_calls: [] };

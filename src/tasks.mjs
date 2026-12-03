@@ -61,6 +61,23 @@ const SOFT_TIMEOUT_MAX_INTERVAL_MS = 5 * 60_000;
 // idle 足以排除瞬时观察；又不至于把任务挂到软超时上限。
 const UNANCHORED_IDLE_MAX_POLLS = 3;
 
+/**
+ * 回合推进指纹的观察记录：指纹变了就把 activity_changed_at 记成这一次观察的
+ * 时间；没变就沿用上次的时间。随任务记录落盘，Bridge 重启后接着算。
+ * reader 没给指纹时清空，避免用旧指纹误判停滞。
+ */
+function activityObservation(previous, marker, observedAt) {
+  if (typeof marker !== 'string' || !marker) {
+    return { activity_marker: null, activity_changed_at: null };
+  }
+  const unchanged = previous?.activity_marker === marker
+    && typeof previous?.activity_changed_at === 'string';
+  return {
+    activity_marker: marker,
+    activity_changed_at: unchanged ? previous.activity_changed_at : observedAt,
+  };
+}
+
 // Multica run 的非终态。集合取自 CLI 的状态词表（`issue runs --active` 的说明）：
 // queued / dispatched / running / waiting_local_directory。只认「明显还在跑」的
 // 这几个；不在集合里的一律按终态处理，由 _finalizeMikaRun 归成失败或完成——
@@ -2733,6 +2750,7 @@ export class TaskManager extends EventEmitter {
           turn_confirmed: confirmed,
           assistant_status: confirmed ? progress.status || null : null,
           observed_at: observedAt,
+          ...activityObservation(task.aionui_status, progress.activity_marker, observedAt),
         };
         task.aionui_status = nextStatus;
         task.aionui_user_action_required = awaitingApproval;
@@ -2894,6 +2912,28 @@ export class TaskManager extends EventEmitter {
         };
         this.store.save(task);
         this.emit('task', this.view(task));
+        // 原生侧「还活着但不动了」：读数正常、不在等审批，但回合指纹（条目数 +
+        // 最新一条）超过 stallTimeoutSeconds 没有任何变化。RUIJIE-170 实测
+        // task_20261203080843_6cc24d：runtime=running + finish 读数 67 次软超时
+        // 延长、109 分钟毫无推进，占着会话锁让后面 7 条任务排队。按 uncertain
+        // 收口、释放锁，不终止原生回合（preserveNativeRuntime），人工核验出口
+        // 与其它 uncertain 相同。读数没有指纹（旧 reader / 测试夹具）时不判。
+        const stallSeconds = clamp(
+          Number(this.cfg.aionui?.stallTimeoutSeconds) || 3600,
+          300,
+          86_400
+        );
+        const activityAt = Date.parse(task.aionui_status.activity_changed_at || '');
+        if (progressFailures === 0 && !awaitingApproval
+          && typeof task.aionui_status.activity_marker === 'string'
+          && Number.isFinite(activityAt) && now - activityAt >= stallSeconds * 1000) {
+          this._finishPairedNativeFailure(task, {
+            uncertain: true,
+            code: 'NATIVE_TURN_STALLED',
+            state: 'uncertain',
+          });
+          return;
+        }
         // 真正失联到超过上限：不再假装还在盯，按 timeout 如实收口，保留可核验
         // 的锚点供后续只读恢复。仍在推进、只是抖过一次的回合永远不会走到这里。
         if (unreachableSince !== null && now - unreachableSince >= unreachableSeconds * 1000) {
