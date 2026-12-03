@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ChatGPT Aion Bridge</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main>
+    <header>
+      <h1>ChatGPT Aion Bridge</h1>
+      <span id="connection" class="pill">检查中…</span>
+    </header>
+
+    <p id="notice" class="notice" role="status" hidden></p>
+
+    <section id="unbound" hidden>
+      <div id="target-switch" class="segmented" role="tablist" aria-label="执行目标">
+        <button id="target-aion" class="seg" type="button" role="tab" aria-selected="true">Aion 会话</button>
+        <button id="target-mika" class="seg" type="button" role="tab" aria-selected="false">Mika</button>
+      </div>
+
+      <div id="pane-aion">
+        <div class="section-head">
+          <h2>选择 AionUi 会话</h2>
+          <button id="refresh" class="link" type="button">刷新</button>
+        </div>
+        <input id="search" type="search" placeholder="搜索会话" autocomplete="off" spellcheck="false">
+        <ul id="conversations" role="radiogroup" aria-label="AionUi 会话"></ul>
+        <button id="bind" class="primary" type="button" disabled>绑定</button>
+      </div>
+
+      <div id="pane-mika" hidden>
+        <div class="section-head">
+          <h2>选择 Mika issue</h2>
+          <button id="mika-refresh" class="link" type="button">刷新</button>
+        </div>
+        <input id="mika-search" type="search" placeholder="搜索 issue 编号或标题" autocomplete="off" spellcheck="false">
+        <ul id="mika-targets" role="radiogroup" aria-label="Mika issue"></ul>
+        <p id="mika-workspace" class="sub" hidden></p>
+        <button id="mika-bind" class="primary" type="button" disabled>绑定到 Mika</button>
+        <details id="mika-create" class="manage">
+          <summary>新建 issue 并绑定</summary>
+          <input id="mika-title" type="text" placeholder="新 issue 标题" autocomplete="off" spellcheck="false">
+          <textarea id="mika-description" rows="2" placeholder="补充说明（可选，会写进 issue 描述）"></textarea>
+          <button id="mika-create-submit" class="primary" type="button" disabled>新建并绑定</button>
+          <p id="mika-create-note" class="sub">新 issue 建在本工作区并指派给 Mika，状态为 backlog；绑定后任务会落在上面显示的工作目录。</p>
+        </details>
+      </div>
+    </section>
+
+    <section id="bound" hidden>
+      <h2>当前绑定</h2>
+      <dl class="facts">
+        <dt>目标</dt><dd id="bound-name">—</dd>
+        <dt>Agent</dt><dd id="bound-agent">—</dd>
+        <dt>状态</dt><dd id="bound-status">—</dd>
+        <dt>自动回传</dt><dd id="bound-auto">—</dd>
+      </dl>
+      <div class="actions">
+        <button id="toggle-pause" type="button">暂停</button>
+        <button id="unbind" class="danger" type="button">解除绑定</button>
+      </div>
+      <div class="actions">
+        <input id="attachment-input" type="file" hidden />
+        <button id="attachment" type="button">传附件给 Agent…</button>
+      </div>
+      <p id="attachment-progress" class="sub" hidden></p>
+      <button id="settings" class="link" type="button">设置</button>
+    </section>
+
+    <section id="disconnected" hidden>
+      <p>扩展还没有得到本机 Bridge 的授权。</p>
+      <button id="connect" class="primary" type="button">连接本机 Bridge</button>
+    </section>
+
+    <details id="manage" class="manage">
+      <summary>绑定管理</summary>
+      <p id="manage-empty" class="sub" hidden>当前没有有效绑定。</p>
+      <p id="manage-note" class="sub" hidden></p>
+      <ul id="managed-bindings"></ul>
+    </details>
+  </main>
+  <script src="popup.js" type="module"></script>
+</body>
+</html>

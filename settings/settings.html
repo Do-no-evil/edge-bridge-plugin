@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ChatGPT Aion Bridge 设置</title>
+  <link rel="stylesheet" href="settings.css">
+</head>
+<body>
+  <main>
+    <h1>ChatGPT Aion Bridge</h1>
+
+    <section>
+      <h2>Bridge 连接</h2>
+      <dl class="facts">
+        <dt>状态</dt><dd id="bridge-status">检查中…</dd>
+        <dt>地址</dt><dd id="bridge-url">—</dd>
+        <dt>扩展 ID</dt><dd id="extension-id">—</dd>
+      </dl>
+      <p id="bridge-hint" class="hint" hidden></p>
+      <div class="actions">
+        <button id="connect" type="button">连接本机 Bridge</button>
+        <button id="revoke" class="danger" type="button">撤销本机授权</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>本机授权</h2>
+      <p class="hint">授权只在这台电脑上生效。撤销后扩展停止接收回传，已绑定的对话保持原样，重新连接即可恢复。</p>
+      <div class="actions">
+        <button id="kill-on" type="button">暂停全部回传</button>
+        <button id="kill-off" type="button">恢复全部回传</button>
+      </div>
+      <p id="kill-state" class="hint"></p>
+    </section>
+
+    <section>
+      <h2>对话授权</h2>
+      <p class="hint">自动发送 = 收到回传后直接替你在 ChatGPT 里点发送。关闭时只把回传填进输入框，由你自己决定发不发。权限档位作用在 AionUi 会话上：<code>read</code> 写入与执行仍需批准，<code>full</code> 不再逐条询问。</p>
+      <ul id="bindings" class="bindings"></ul>
+    </section>
+
+    <section>
+      <h2>诊断</h2>
+      <pre id="diagnostics">—</pre>
+      <div class="actions"><button id="copy" type="button">复制诊断信息</button></div>
+    </section>
+
+    <p class="version" id="version"></p>
+  </main>
+  <script src="settings.js" type="module"></script>
+</body>
+</html>

@@ -1,0 +1,296 @@
+:root {
+  color-scheme: light dark;
+  --fg: #171717;
+  --muted: #6b7280;
+  --line: #e5e7eb;
+  --bg: #ffffff;
+  --accent: #202123;
+  --accent-fg: #ffffff;
+  --danger: #b42318;
+  --warn: #92400e;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fg: #f3f4f6;
+    --muted: #9ca3af;
+    --line: #374151;
+    --bg: #16181d;
+    --accent: #e5e7eb;
+    --accent-fg: #16181d;
+    --danger: #f87171;
+    --warn: #fbbf24;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  width: 340px;
+  background: var(--bg);
+  color: var(--fg);
+  font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+main { padding: 14px 16px 18px; }
+
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+h1 { font-size: 14px; margin: 0; font-weight: 600; }
+h2 { font-size: 13px; margin: 0; font-weight: 600; color: var(--muted); }
+
+.pill {
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.pill.ok { color: #047857; border-color: #a7f3d0; }
+.pill.warn { color: var(--warn); border-color: #fcd34d; }
+.pill.bad { color: var(--danger); border-color: #fecaca; }
+
+.notice {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--muted);
+}
+.notice.error { color: var(--danger); border-color: #fecaca; }
+
+.section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+input[type="search"] {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  margin-bottom: 8px;
+}
+
+ul#conversations {
+  list-style: none;
+  margin: 0 0 10px;
+  padding: 0;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+ul#conversations li { margin: 0; }
+
+ul#conversations label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  padding: 7px 6px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+ul#conversations label:hover { background: color-mix(in srgb, var(--fg) 6%, transparent); }
+ul#conversations input { margin: 0; }
+ul#conversations .name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+ul#conversations .agent { font-size: 12px; color: var(--muted); }
+/* 灰掉的选项把原因写在名字下面一行：title 在触屏和键盘下看不到，只靠灰显
+   等于没有解释。 */
+ul#conversations .reason {
+  flex-basis: 100%;
+  font-size: 11px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+ul#conversations .empty,
+ul#conversations .blocked {
+  padding: 10px 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+ul#conversations label.disabled { cursor: not-allowed; }
+ul#conversations label.disabled .name,
+ul#conversations label.disabled .agent { opacity: .55; }
+ul#conversations label.disabled .reason { opacity: .9; }
+
+.facts {
+  display: grid;
+  grid-template-columns: 84px 1fr;
+  gap: 4px 10px;
+  margin: 8px 0 12px;
+}
+.facts dt { color: var(--muted); font-size: 12px; }
+.facts dd { margin: 0; overflow-wrap: anywhere; }
+
+.actions { display: flex; gap: 8px; margin-bottom: 8px; }
+
+button {
+  font: inherit;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: inherit;
+  padding: 7px 12px;
+  cursor: pointer;
+}
+button:hover:not(:disabled) { background: color-mix(in srgb, var(--fg) 6%, transparent); }
+button:disabled { opacity: .5; cursor: default; }
+
+button.primary {
+  width: 100%;
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+button.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--line)); }
+button.link {
+  border: 0;
+  padding: 2px 4px;
+  color: var(--muted);
+  text-decoration: underline;
+  font-size: 12px;
+}
+button.link:hover { background: transparent; color: var(--fg); }
+button.link.danger-link { color: var(--danger); }
+
+/* 绑定管理：折叠区，只有当前有效绑定。 */
+.manage {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.manage > summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  list-style: none;
+}
+.manage > summary::-webkit-details-marker { display: none; }
+.manage > summary::before { content: '▸ '; }
+.manage[open] > summary::before { content: '▾ '; }
+.manage > summary:hover { color: var(--fg); }
+
+.sub {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+ul#managed-bindings {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+li.managed {
+  padding: 8px 6px;
+  border-radius: 8px;
+}
+li.managed + li.managed { border-top: 1px solid var(--line); }
+
+.managed-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.managed-head .name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.managed-head .agent { font-size: 12px; color: var(--muted); }
+.managed-title {
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.managed-state {
+  font-size: 12px;
+  color: var(--muted);
+}
+.managed-state .running { color: var(--warn); }
+.managed-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 2px;
+}
+.managed-confirm {
+  margin-top: 6px;
+  padding: 8px;
+  border: 1px solid color-mix(in srgb, var(--danger) 30%, var(--line));
+  border-radius: 8px;
+}
+.managed-confirm p {
+  margin: 0 0 8px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.managed-confirm button { font-size: 12px; padding: 5px 10px; margin-right: 6px; }
+
+/* ---- 目标切换（Aion 会话 / Mika）------------------------------------------ */
+/* 一个对话只绑一个目标，所以这里用互斥的分段控件，不是多选。切换只影响
+   「选什么」，不改变已有绑定——换目标必须先解除，按钮上会写清这一点。 */
+.segmented {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 10px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.seg {
+  flex: 1;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.seg[aria-selected="true"] {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+.seg:disabled { cursor: default; opacity: .6; }
+
+#mika-create input[type="text"],
+#mika-create textarea {
+  width: 100%;
+  margin-top: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  resize: vertical;
+}
+#mika-create button.primary { margin-top: 8px; }

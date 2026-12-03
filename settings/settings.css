@@ -1,0 +1,92 @@
+:root {
+  color-scheme: light dark;
+  --fg: #171717;
+  --muted: #6b7280;
+  --line: #e5e7eb;
+  --bg: #ffffff;
+  --danger: #b42318;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fg: #f3f4f6;
+    --muted: #9ca3af;
+    --line: #374151;
+    --bg: #16181d;
+    --danger: #f87171;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+main { max-width: 640px; margin: 0 auto; padding: 28px 20px 60px; }
+
+h1 { font-size: 20px; margin: 0 0 20px; }
+h2 { font-size: 14px; margin: 0 0 8px; }
+
+section {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  margin-bottom: 16px;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: 100px 1fr;
+  gap: 4px 12px;
+  margin: 0 0 10px;
+}
+.facts dt { color: var(--muted); font-size: 12px; }
+.facts dd { margin: 0; overflow-wrap: anywhere; }
+
+.hint { color: var(--muted); font-size: 12px; margin: 6px 0; }
+code { font-size: 12px; }
+
+.actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+
+button {
+  font: inherit;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: inherit;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+button:hover:not(:disabled) { background: color-mix(in srgb, var(--fg) 6%, transparent); }
+button:disabled { opacity: .5; cursor: default; }
+button.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--line)); }
+
+.bindings { list-style: none; margin: 0; padding: 0; }
+.bindings li {
+  border-top: 1px solid var(--line);
+  padding: 10px 0;
+}
+.bindings li:first-child { border-top: 0; }
+.bindings .title { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+.bindings .name { font-weight: 500; overflow-wrap: anywhere; }
+.bindings .sub { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.bindings .row { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 6px; align-items: center; }
+.bindings label { display: inline-flex; gap: 6px; align-items: center; font-size: 12px; }
+.bindings select { font: inherit; font-size: 12px; padding: 2px 6px; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: inherit; }
+
+pre {
+  margin: 0;
+  padding: 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--fg) 5%, transparent);
+  font-size: 12px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.version { color: var(--muted); font-size: 12px; text-align: center; }
