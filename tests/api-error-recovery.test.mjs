@@ -474,10 +474,7 @@ test('poll: a long running turn that keeps changing its activity marker is never
   const stored = fixture.manager.store.get(task.id);
   assert.equal(stored.status, 'running', '在推进的长回合不收口');
   assert.notEqual(stored.aionui_status.native_error_code, 'NATIVE_TURN_STALLED');
-  // 旧代码不写 activity_changed_at；字段存在时（新代码）才核对计时已重置。
-  if (stored.aionui_status.activity_changed_at !== undefined) {
-    assert.ok(Date.now() - Date.parse(stored.aionui_status.activity_changed_at) < 60_000, '指纹变化后计时重置');
-  }
+  assert.ok(Date.now() - Date.parse(stored.aionui_status.activity_changed_at) < 60_000, '指纹变化后计时重置');
   finished = true;
   await poll;
 });
