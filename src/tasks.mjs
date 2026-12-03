@@ -271,6 +271,12 @@ export class TaskManager extends EventEmitter {
       inspectNativeConversation: nativeApi.inspectNativeConversation || inspectNativeConversation,
       submitNativeMessage: nativeApi.submitNativeMessage || submitNativeMessage,
       readNativeTurnProgress: nativeApi.readNativeTurnProgress || readNativeTurnProgress,
+      // AionCore 运行时上下文探测也走注入点：它同样是对外部环境的探测，
+      // 和上面几条一样必须能被测试替换。之前直接调用模块级函数，导致用例
+      // 注入的 `aionuiRuntimeReady: () => ({ready:true})` 形同虚设，一条
+      // 「缺 Agent 就拒绝」的用例在无 AIONUI_* 变量的机器上被环境检查抢先
+      // 拦下，误报成代码缺陷（RUIJIE-170 基线那一轮）。
+      aionuiRuntimeReady: nativeApi.aionuiRuntimeReady || aionuiRuntimeReady,
     };
     // Multica CLI 客户端。mika 目标的唯一对外通道。没有配置时仍可注入一个
     // （测试用），configured 为 false 时 mika 任务会在 submit() 被拒。
@@ -3007,7 +3013,19 @@ export class TaskManager extends EventEmitter {
 
   async _runAionUi(task, prompt, { recoveringRemote = false } = {}) {
     this._prepareProjectConversation(task);
-    const readiness = aionuiRuntimeReady(this.cfg);
+    // 先判身份，再判环境：没有 Agent 也没有目标会话的任务是「任务本身不合法」，
+    // 它和这台机器有没有 AionCore 运行时上下文无关。顺序颠倒时，生产上（LaunchAgent
+    // 不带 AIONUI_* 变量）这类任务会报 runtime_context_unavailable，把一条本该
+    // 直接拒绝的请求说成环境问题——2026-12-03 复核 RUIJIE-170 时确认过这条路径。
+    if (!task.conversation_id && !task.agent) {
+      // 这里过去是 `task.agent || 'codex'`：没有 Agent 的任务会被静默当成 Codex
+      // 去新建项目会话。缺 Agent 就是身份不明，只拒绝。
+      throw new AionUiError(
+        'agent_required',
+        '任务没有可确认的 Agent，也没有目标会话；拒绝派发（不会默认使用 Codex）。'
+      );
+    }
+    const readiness = this.nativeApi.aionuiRuntimeReady(this.cfg);
     if (!readiness.ready) {
       throw new AionUiError(
         'runtime_context_unavailable',
@@ -3018,14 +3036,6 @@ export class TaskManager extends EventEmitter {
     let conversation;
     let selectedAgent = null;
     if (!task.conversation_id) {
-      // 这里过去是 `task.agent || 'codex'`：没有 Agent 的任务会被静默当成 Codex
-      // 去新建项目会话。缺 Agent 就是身份不明，只拒绝。
-      if (!task.agent) {
-        throw new AionUiError(
-          'agent_required',
-          '任务没有可确认的 Agent，也没有目标会话；拒绝派发（不会默认使用 Codex）。'
-        );
-      }
       selectedAgent = await resolveAionUiAgent(this.cfg, task.agent);
       task.agent = selectedAgent.agent;
       const shouldCreate = this._claimProjectConversation(task, selectedAgent.agent);

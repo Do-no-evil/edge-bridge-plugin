@@ -6,6 +6,11 @@ cd "$DIR"
 
 if [ ! -f data/bridge.pid ]; then
   echo "没有 data/bridge.pid，bridge 可能未通过 scripts/start.sh 启动"
+  if ps -axo pid,command | grep -q "[b]ridge.mjs serve"; then
+    echo "但进程表里有 bridge 在跑（可能是 LaunchAgent 拉起的）。本脚本不会停它，请用："
+    echo "  launchctl kickstart -k gui/\$(id -u)/com.sirius.chatgpt-aion-bridge   # 重启"
+    echo "  launchctl bootout gui/\$(id -u)/com.sirius.chatgpt-aion-bridge          # 停止"
+  fi
   exit 0
 fi
 
