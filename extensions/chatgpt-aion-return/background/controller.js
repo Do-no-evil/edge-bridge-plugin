@@ -149,7 +149,7 @@ export class ExtensionController {
       case UI_MESSAGE.CONVERSATIONS:
         return this._conversations(chatId, message?.refresh === true);
       case UI_MESSAGE.MIKA_TARGETS:
-        return this._mikaTargets(message?.refresh === true);
+        return this._mikaTargets(message?.refresh === true, typeof message?.workspaceId === 'string' ? message.workspaceId : null);
       case UI_MESSAGE.CREATE_MIKA_TARGET:
         return this._withLock(chatId, () => this._createMikaTarget(chatId, tab?.id ?? null, message));
       case UI_MESSAGE.BINDINGS:
@@ -439,14 +439,16 @@ export class ExtensionController {
    * 时原样带回原因，绝不退回任何本地历史——列表里的每一条都是此刻可以绑定
    * 的目标，缓存一条失效的只会让用户在点下「绑定」时才被拒。
    */
-  async _mikaTargets(refresh) {
+  async _mikaTargets(refresh, workspaceId = null) {
     const token = await this._token();
     if (!token) {
       return {
         available: false, reason: 'unpaired', targets: [], defaultWorkspace: null,
+        workspaces: [], workspaceId: null,
       };
     }
-    const suffix = refresh ? `?limit=20&offset=0&refresh=${Date.now()}` : '?limit=20&offset=0';
+    const wsParam = workspaceId ? `&workspace_id=${encodeURIComponent(workspaceId)}` : '';
+    const suffix = (refresh ? `?limit=20&offset=0&refresh=${Date.now()}` : '?limit=20&offset=0') + wsParam;
     try {
       const result = await this.client.request(`/v1/mika-targets${suffix}`);
       const targets = Array.isArray(result?.targets) ? result.targets : [];
@@ -458,6 +460,19 @@ export class ExtensionController {
         // 默认任务跑在别处。
         defaultWorkspace: typeof result?.default_workspace === 'string' ? result.default_workspace : null,
         hasMore: result?.has_more === true,
+        // 多工作区：Bridge 列出 profile 能进的全部工作区，以及这次实际用的那个。
+        workspaces: Array.isArray(result?.workspaces)
+          ? result.workspaces
+            .filter((ws) => typeof ws?.id === 'string' && ws.id)
+            .map((ws) => ({
+              id: ws.id,
+              name: typeof ws.name === 'string' ? ws.name : null,
+              slug: typeof ws.slug === 'string' ? ws.slug : null,
+              hasMika: ws.has_mika === true,
+            }))
+          : [],
+        workspaceId: typeof result?.workspace_id === 'string' ? result.workspace_id : null,
+        workspaceName: typeof result?.workspace_name === 'string' ? result.workspace_name : null,
         targets: targets
           .filter((item) => typeof item?.id === 'string' && item.id)
           .map((item) => ({
@@ -479,6 +494,8 @@ export class ExtensionController {
         reason: BridgeClient.describe(error),
         targets: [],
         defaultWorkspace: null,
+        workspaces: [],
+        workspaceId: null,
       };
     }
   }
@@ -507,6 +524,8 @@ export class ExtensionController {
         method: 'POST',
         body: {
           title: title.slice(0, 200),
+          ...(typeof message?.workspaceId === 'string' && message.workspaceId
+            ? { workspace_id: message.workspaceId } : {}),
           ...(typeof message?.description === 'string' && message.description.trim()
             ? { description: message.description.trim().slice(0, 4000) } : {}),
           // 幂等键由弹窗生成：超时重试时不会建出第二条一模一样的 issue。
@@ -524,7 +543,11 @@ export class ExtensionController {
     if (!target?.id) throw new Error('mika_target_create_unconfirmed');
 
     try {
-      const bound = await this._bind(chatId, tabId, { aionuiConversationId: target.id, targetType: 'mika' });
+      const bound = await this._bind(chatId, tabId, {
+        aionuiConversationId: target.id,
+        targetType: 'mika',
+        multicaWorkspaceId: target.workspace_id || created?.workspace_id || message?.workspaceId || null,
+      });
       return { ok: true, target, ...bound, created: true, bound: true };
     } catch (error) {
       // 建单已经发生。如实把新目标带回去，让用户能在列表里选它、再绑一次，
@@ -840,6 +863,8 @@ export class ExtensionController {
           chatgpt_conversation_id: chatId,
           aionui_conversation_id: aionuiConversationId,
           ...(targetType ? { target_type: targetType } : {}),
+          ...(targetType === 'mika' && typeof message?.multicaWorkspaceId === 'string' && message.multicaWorkspaceId
+            ? { multica_workspace_id: message.multicaWorkspaceId } : {}),
         },
       });
     } catch (error) {

@@ -1292,11 +1292,8 @@ export class BrowserReturnBroker {
    * 拼错一位的 issue ID 如果被落进绑定，之后每条任务都会往一条不存在的 issue
    * 派发，而扩展那边看起来「绑定成功」。
    */
-  async _verifyMikaIssue(issueId, { workspace = null, projectKey = null } = {}) {
-    const client = this.manager?.multica;
-    if (!client || client.configured !== true) {
-      throw Object.assign(new Error('multica_not_configured'), { statusCode: 503 });
-    }
+  async _verifyMikaIssue(issueId, { workspace = null, projectKey = null, workspaceId = null } = {}) {
+    const { client } = await this._mikaResolveWorkspace(workspaceId);
     let issue;
     try {
       issue = await client.getIssue(issueId);
@@ -2152,6 +2149,104 @@ export class BrowserReturnBroker {
   }
 
   /**
+   * 当前 profile 能进的全部 Multica 工作区，以及每个工作区里的 Mika agent。
+   *
+   * 过去工作区与 assignee 都写死在配置里；账号换了工作区（或旧工作区被移除）
+   * 之后，Bridge 带着一个进不去的 workspace id 去查，弹窗就「看不到 Mika」。
+   * 现在由 CLI 实查：`workspace list` + 每个工作区的 `agent list`，按名字
+   * （cfg.multica.agentName，默认 Mika）找到执行者。缓存一分钟。
+   */
+  async _mikaWorkspaces({ refresh = false } = {}) {
+    const base = this.manager?.multica;
+    if (!base || base.configured !== true) {
+      return { available: false, reason: 'multica_not_configured', workspaces: [] };
+    }
+    const now = this.now();
+    if (!refresh && this._mikaWorkspaceCache && now - this._mikaWorkspaceCache.at < 60_000) {
+      return this._mikaWorkspaceCache.result;
+    }
+    const conf = this.cfg.multica || {};
+    if (typeof base.listWorkspaces !== 'function') {
+      // 旧客户端（测试桩）：只有客户端自己那一个工作区，行为与改动前一致。
+      return {
+        available: true,
+        reason: null,
+        workspaces: [{
+          id: base.workspaceId || conf.workspaceId || null, name: null, slug: null, legacy: true,
+          mika_agent_id: conf.targetDefaults?.assigneeId || null, mika_agent_name: null,
+        }],
+      };
+    }
+    let listed;
+    try {
+      listed = await base.listWorkspaces();
+    } catch (err) {
+      return { available: false, reason: err?.code || 'multica_unavailable', workspaces: [] };
+    }
+    const wanted = String(conf.agentName || 'Mika').trim().toLowerCase();
+    const preferredAgent = typeof conf.targetDefaults?.assigneeId === 'string' ? conf.targetDefaults.assigneeId : null;
+    const workspaces = [];
+    for (const ws of listed) {
+      let agent = null;
+      try {
+        const client = base.forWorkspace(ws.id);
+        const agents = (await client.listAgents()).filter((a) => !a.archived);
+        agent = agents.find((a) => a.id === preferredAgent)
+          || agents.find((a) => String(a.name || '').trim().toLowerCase() === wanted)
+          || null;
+      } catch { /* 读不到这个工作区的 agent：照样列出，只是没有执行者 */ }
+      workspaces.push({
+        ...ws,
+        mika_agent_id: agent?.id || null,
+        mika_agent_name: agent?.name || null,
+      });
+    }
+    const result = { available: true, reason: null, workspaces };
+    this._mikaWorkspaceCache = { at: now, result };
+    return result;
+  }
+
+  /**
+   * 选出这次要用的工作区。顺序：请求显式指定 > 配置默认（且仍可进入）>
+   * 第一个有 Mika 的工作区 > 第一个工作区。显式指定了一个不在列表里的工作区
+   * 时拒绝，不悄悄换成别的——那会把任务派到用户没选的地方。
+   */
+  async _mikaResolveWorkspace(requested = null, { refresh = false } = {}) {
+    const base = this.manager?.multica;
+    if (!base || base.configured !== true) {
+      throw Object.assign(new Error('multica_not_configured'), { statusCode: 503 });
+    }
+    const listing = await this._mikaWorkspaces({ refresh });
+    const list = listing.workspaces || [];
+    const want = typeof requested === 'string' && requested ? requested : null;
+    let chosen = null;
+    if (want) {
+      chosen = list.find((ws) => ws.id === want || ws.slug === want || ws.legacy) || null;
+      if (!chosen) {
+        if (listing.available) {
+          throw Object.assign(new Error('multica_workspace_not_found'), {
+            statusCode: 409, payload: { workspace_id: want },
+          });
+        }
+        chosen = { id: want, name: null, slug: null, mika_agent_id: null };
+      }
+    } else {
+      const configured = this.cfg.multica?.workspaceId || null;
+      chosen = list.find((ws) => ws.id === configured)
+        || list.find((ws) => ws.mika_agent_id)
+        || list[0]
+        || null;
+    }
+    if (!chosen) {
+      throw Object.assign(new Error(listing.reason || 'multica_workspace_unknown'), {
+        statusCode: 503, payload: { reason: listing.reason || 'multica_workspace_unknown' },
+      });
+    }
+    const client = typeof base.forWorkspace === 'function' && chosen.id ? base.forWorkspace(chosen.id) : base;
+    return { workspace: chosen, client, workspaces: list };
+  }
+
+  /**
    * 可作为 Mika 执行目标的 issue 列表。
    *
    * 数据源是 Multica CLI（Bridge 是唯一持有凭据的一方）。弹窗只需要摘要：
@@ -2162,16 +2257,29 @@ export class BrowserReturnBroker {
    * AionUi 会话的候选列表是同一套规则：能不能选由界面按占用情况决定，列表
    * 本身不隐藏事实。
    */
-  async _mikaTargets({ limit = null, offset = null } = {}) {
-    const client = this.manager?.multica;
-    if (!client || client.configured !== true) {
+  async _mikaTargets({ limit = null, offset = null, workspaceId = null, refresh = false } = {}) {
+    let resolved;
+    try {
+      resolved = await this._mikaResolveWorkspace(workspaceId, { refresh });
+    } catch (err) {
       return {
         available: false,
-        reason: 'multica_not_configured',
+        reason: err?.payload?.reason || err?.message || 'multica_unavailable',
         targets: [],
+        workspaces: [],
+        workspace_id: workspaceId || null,
         default_workspace: path.resolve(this.cfg.defaultWorkspace),
       };
     }
+    const client = resolved.client;
+    const wsFields = {
+      workspaces: resolved.workspaces.map((ws) => ({
+        id: ws.id, name: ws.name, slug: ws.slug, has_mika: Boolean(ws.mika_agent_id),
+      })),
+      workspace_id: resolved.workspace.id,
+      workspace_name: resolved.workspace.name || null,
+      mika_agent_id: resolved.workspace.mika_agent_id || null,
+    };
     const pageSize = Math.min(Math.max(Number(limit) || 20, 1), 50);
     const skip = Math.max(Number(offset) || 0, 0);
     let listing;
@@ -2184,6 +2292,7 @@ export class BrowserReturnBroker {
         available: false,
         reason: err?.code || 'multica_unavailable',
         targets: [],
+        ...wsFields,
         default_workspace: path.resolve(this.cfg.defaultWorkspace),
       };
     }
@@ -2221,6 +2330,7 @@ export class BrowserReturnBroker {
       total: listing.total,
       limit: pageSize,
       offset: skip,
+      ...wsFields,
       // 不带 workspace 绑定时任务落在哪里。界面必须把它显示出来——用户看不到
       // 目录时会默认「任务跑在 AionUi 那个会话里」，而 mika 目标根本没有会话。
       default_workspace: path.resolve(this.cfg.defaultWorkspace),
@@ -2235,9 +2345,10 @@ export class BrowserReturnBroker {
    */
   async _mikaProjectNames(client) {
     const now = this.now();
-    if (this._mikaProjectCache && now - this._mikaProjectCache.at < 60_000) {
-      return this._mikaProjectCache.names;
-    }
+    const cacheKey = client?.workspaceId || '';
+    if (!this._mikaProjectCache || typeof this._mikaProjectCache.get !== 'function') this._mikaProjectCache = new Map();
+    const cached = this._mikaProjectCache.get(cacheKey);
+    if (cached && now - cached.at < 60_000) return cached.names;
     const names = new Map();
     if (typeof client.listProjects === 'function') {
       try {
@@ -2249,7 +2360,7 @@ export class BrowserReturnBroker {
         }
       } catch { /* 名字拿不到就用 null，不影响任何判定 */ }
     }
-    this._mikaProjectCache = { at: now, names };
+    this._mikaProjectCache.set(cacheKey, { at: now, names });
     return names;
   }
 
@@ -2271,12 +2382,14 @@ export class BrowserReturnBroker {
    * 目标，却分不清绑的是哪条）。
    */
   async _createMikaTarget(body = {}) {
-    const client = this.manager?.multica;
-    if (!client || client.configured !== true) {
-      throw Object.assign(new Error('multica_not_configured'), { statusCode: 503 });
-    }
+    const { client, workspace } = await this._mikaResolveWorkspace(body?.workspace_id || null);
     const defaults = this.cfg.multica?.targetDefaults || {};
-    const assigneeId = typeof defaults.assigneeId === 'string' ? defaults.assigneeId : '';
+    // 执行者按工作区自动找到的 Mika 为准；找不到时才退回配置里的 assigneeId，
+    // 且只在配置默认工作区里用它——别的工作区里那个 id 根本不存在。
+    const configuredWs = this.cfg.multica?.workspaceId || null;
+    const isDefaultWs = workspace.legacy === true || workspace.id === configuredWs;
+    const assigneeId = workspace.mika_agent_id
+      || (isDefaultWs && typeof defaults.assigneeId === 'string' ? defaults.assigneeId : '');
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(assigneeId)) {
       // 这不是配置错误能事后补救的场景：没有 assignee 的 issue 根本不会跑。
       // 建了它只会让用户在几条任务之后才发现「Mika 从没接过活」。
@@ -2290,7 +2403,8 @@ export class BrowserReturnBroker {
     const note = typeof body?.description === 'string' ? body.description.trim().slice(0, 4000) : '';
     const projectId = body?.project_id !== undefined && body.project_id !== null && body.project_id !== ''
       ? String(body.project_id)
-      : (typeof defaults.projectId === 'string' && defaults.projectId ? defaults.projectId : null);
+      : (isDefaultWs && typeof defaults.projectId === 'string' && defaults.projectId
+        ? defaults.projectId : null);
     if (projectId) {
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(projectId)) {
         throw Object.assign(new Error('invalid_project_id'), { statusCode: 400 });
@@ -2350,6 +2464,7 @@ export class BrowserReturnBroker {
       ok: true,
       target: {
         id: issueId,
+        workspace_id: workspace.id,
         identifier: created?.identifier || created?.issue?.identifier || null,
         title: created?.title || title,
         status: created?.status || status,
@@ -2357,6 +2472,7 @@ export class BrowserReturnBroker {
         project_name: (created?.project_id || projectId)
           ? projectNames.get(created?.project_id || projectId) || null : null,
       },
+      workspace_id: workspace.id,
       // 这条 issue 现在还不能被绑定吗？能——建单本身不触发 run（backlog），
       // 绑定时会再核验一次它的归属。这里如实说明接下来会发生什么。
       default_workspace: path.resolve(this.cfg.defaultWorkspace),
@@ -3179,6 +3295,8 @@ export class BrowserReturnBroker {
           const listing = await this._mikaTargets({
             limit: url.searchParams.get('limit'),
             offset: url.searchParams.get('offset'),
+            workspaceId: url.searchParams.get('workspace_id'),
+            refresh: url.searchParams.has('refresh'),
           });
           // 与 `/v1/conversations` 一致：读不到时也是 200 + `available:false`，
           // 由界面说清原因。用 5xx 会让「读不到 Multica」和「Bridge 坏了」在
@@ -3288,6 +3406,7 @@ export class BrowserReturnBroker {
           const verified = await this._verifyMikaIssue(validated.aionuiConversationId, {
             workspace: body?.workspace,
             projectKey: validated.projectKey,
+            workspaceId: typeof body?.multica_workspace_id === 'string' ? body.multica_workspace_id : null,
           });
           validated.projectKey = verified.derivedKey;
           mikaIdentity = verified.identity;

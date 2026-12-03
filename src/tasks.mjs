@@ -726,7 +726,7 @@ export class TaskManager extends EventEmitter {
       }
       if (!this.multica || this.multica.configured !== true) {
         throw new BadRequest(
-          'Mika 目标需要 Multica CLI 配置（cfg.multica.profile 与 cfg.multica.workspaceId）；当前未配置，拒绝派发。'
+          'Mika 目标需要 Multica CLI 配置（cfg.multica.profile）；当前未配置，拒绝派发。'
         );
       }
       // 绑定里装 issue ID 的那一格就是 aionui_conversation_id。这里同步到
@@ -1107,7 +1107,7 @@ export class TaskManager extends EventEmitter {
     }
 
     try {
-      await this.multica.cancelTask(runId, { issueRef: issueId });
+      await this._multicaFor(task).cancelTask(runId, { issueRef: issueId });
     } catch (err) {
       task.aionui_status = {
         ...(task.aionui_status || {}),
@@ -1348,6 +1348,17 @@ export class TaskManager extends EventEmitter {
   }
 
   /**
+   * 这条 mika 任务该用哪个工作区的 CLI 客户端。任务落盘时记下了它绑定的
+   * `multica_workspace_id`；按它查，而不是按配置里的默认工作区——不同对话
+   * 可以绑在不同工作区的 issue 上。旧任务没有这一格时退回默认客户端。
+   */
+  _multicaFor(task) {
+    const ws = task?.multica_workspace_id;
+    if (ws && typeof this.multica?.forWorkspace === 'function') return this.multica.forWorkspace(ws);
+    return this.multica;
+  }
+
+  /**
    * mika 目标的执行：把这一轮写成一条 issue 评论，然后轮询那条 issue 上的 run。
    *
    * 语义上它和 AionUi 原生回合是同一件事——「把一段 prompt 交给某个 agent，
@@ -1367,7 +1378,7 @@ export class TaskManager extends EventEmitter {
   async _runMika(task) {
     if (!this.multica || this.multica.configured !== true) {
       this._finishPairedNativeFailure(task, {
-        error: 'Multica CLI 未配置（cfg.multica.profile / workspaceId 缺失）；mika 任务未发送。',
+        error: 'Multica CLI 未配置（cfg.multica.profile 缺失）；mika 任务未发送。',
         code: 'MULTICA_NOT_CONFIGURED',
         state: 'failed',
       });
@@ -1436,7 +1447,7 @@ export class TaskManager extends EventEmitter {
       const promptFile = this._writeMikaPromptFile(task, prompt);
       let posted;
       try {
-        posted = await this.multica.postComment(issueId, { contentFile: promptFile });
+        posted = await this._multicaFor(task).postComment(issueId, { contentFile: promptFile });
       } catch (err) {
         const code = err?.code || 'MULTICA_COMMENT_FAILED';
         // 明确拒绝（issue 不在本工作区、参数被拒）与临时失败分开：前者重试无意义，
@@ -1475,7 +1486,7 @@ export class TaskManager extends EventEmitter {
       }
       let runs;
       try {
-        runs = await this.multica.listRuns(issueId, { active: false });
+        runs = await this._multicaFor(task).listRuns(issueId, { active: false });
       } catch (err) {
         // 读不到 issue 的 run 列表：可能是临时不可用。如实记下观察失败，
         // 继续有界重试，直到超时。不把「读不到」当成「没派出去」。
@@ -1764,7 +1775,7 @@ export class TaskManager extends EventEmitter {
     const refresh = (async () => {
       let runs;
       try {
-        runs = await this.multica.listRuns(issueId, { active: false });
+        runs = await this._multicaFor(task).listRuns(issueId, { active: false });
       } catch (err) {
         runs = { unavailable: true, code: err?.code || 'MULTICA_RUNS_UNAVAILABLE' };
       }

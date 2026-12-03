@@ -33,6 +33,7 @@ const el = {
   mikaTitle: $('mika-title'),
   mikaDescription: $('mika-description'),
   mikaCreateSubmit: $('mika-create-submit'),
+  mikaWs: $('mika-ws'),
   connect: $('connect'),
   boundName: $('bound-name'),
   boundAgent: $('bound-agent'),
@@ -111,7 +112,9 @@ const ERROR_LABEL = {
   multica_not_configured: 'Bridge 没有配置 Multica，暂时不能用 Mika 目标。',
   multica_unavailable: 'Bridge 暂时读不到 Multica，请稍后点「刷新」。',
   multica_issue_not_found: 'Multica 里找不到这条 issue，请刷新后重选。',
-  multica_issue_wrong_workspace: '这条 issue 不属于 Bridge 配置的工作区，不能绑定。',
+  multica_issue_wrong_workspace: '这条 issue 不属于所选的 Multica 工作区，不能绑定。',
+  multica_workspace_not_found: '当前账号进不了所选的 Multica 工作区，请刷新后重选。',
+  multica_workspace_unknown: 'Bridge 没找到任何可用的 Multica 工作区，请检查 Multica 登录。',
   multica_project_not_found: '这条 issue 所属的项目已经不存在，不能绑定。',
   mika_target_title_required: '新建 issue 需要先填标题。',
   mika_target_create_unconfirmed: 'Bridge 没有确认新 issue 建成了没有，请刷新列表核对后再操作。',
@@ -152,6 +155,9 @@ let mikaTargets = [];
 let mikaSelectedId = null;
 let mikaAvailable = false;
 let mikaDefaultWorkspace = null;
+// 当前选中的 Multica 工作区。null = 交给 Bridge 自动选（有 Mika 的那个）。
+let mikaWorkspaceId = null;
+let mikaWorkspaces = [];
 // 新建 issue 的幂等键：同一次编辑只生成一次。用户点「新建并绑定」超时重试时，
 // Bridge 靠它认出这是同一次建单，不会再建第二条。
 let mikaIdempotencyKey = null;
@@ -360,10 +366,29 @@ function renderMikaTargets() {
 
 let mikaLoaded = false;
 
+/** 工作区下拉框：Bridge 列出 profile 能进的全部工作区，没有 Mika 的标出来。 */
+function renderMikaWorkspaces() {
+  el.mikaWs.replaceChildren();
+  for (const ws of mikaWorkspaces) {
+    const option = document.createElement('option');
+    option.value = ws.id;
+    option.textContent = `${ws.name || ws.slug || ws.id}${ws.hasMika ? '' : '（没有 Mika）'}`;
+    option.selected = ws.id === mikaWorkspaceId;
+    el.mikaWs.append(option);
+  }
+  el.mikaWs.disabled = mikaWorkspaces.length < 2;
+}
+
+el.mikaWs.addEventListener('change', () => wrapped(async () => {
+  mikaWorkspaceId = el.mikaWs.value || null;
+  mikaSelectedId = null;
+  await loadMikaTargets(false);
+}));
+
 async function loadMikaTargets(refresh) {
   let result;
   try {
-    result = await send({ type: UI_MESSAGE.MIKA_TARGETS, refresh });
+    result = await send({ type: UI_MESSAGE.MIKA_TARGETS, refresh, workspaceId: mikaWorkspaceId });
   } catch (error) {
     mikaAvailable = false;
     mikaTargets = [];
@@ -376,6 +401,9 @@ async function loadMikaTargets(refresh) {
   mikaAvailable = result.available === true;
   mikaTargets = result.targets || [];
   mikaDefaultWorkspace = result.defaultWorkspace || null;
+  mikaWorkspaces = Array.isArray(result.workspaces) ? result.workspaces : [];
+  if (result.workspaceId) mikaWorkspaceId = result.workspaceId;
+  renderMikaWorkspaces();
   if (mikaSelectedId && !mikaTargets.some((item) => item.id === mikaSelectedId && !item.boundElsewhere)) {
     mikaSelectedId = null;
   }
@@ -480,6 +508,7 @@ el.mikaBind.addEventListener('click', () => wrapped(async () => {
       type: UI_MESSAGE.BIND,
       aionuiConversationId: mikaSelectedId,
       targetType: 'mika',
+      multicaWorkspaceId: mikaWorkspaceId,
     });
     if (result.binding) { renderBound(result.binding); showScreen('bound'); }
     else await loadState();
@@ -510,6 +539,7 @@ el.mikaCreateSubmit.addEventListener('click', () => wrapped(async () => {
       title,
       description: el.mikaDescription.value,
       idempotencyKey: mikaIdempotencyKey,
+      workspaceId: mikaWorkspaceId,
     });
     if (result.bound && result.binding) {
       mikaIdempotencyKey = null;

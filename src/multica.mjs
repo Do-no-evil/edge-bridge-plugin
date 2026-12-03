@@ -205,10 +205,15 @@ export function createMulticaClient({
   run = null,
   now = () => Date.now(),
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  workspaceOverride = null,
 } = {}) {
   const conf = cfg?.multica || {};
   const profile = typeof conf.profile === 'string' ? conf.profile : '';
-  const workspaceId = typeof conf.workspaceId === 'string' ? conf.workspaceId : '';
+  // 工作区可以按调用指定（多工作区：每条 Mika 绑定记住自己的工作区）。
+  // 配置里的 workspaceId 只是默认值，不再是唯一能用的工作区。
+  const workspaceId = typeof workspaceOverride === 'string' && workspaceOverride
+    ? workspaceOverride
+    : (typeof conf.workspaceId === 'string' ? conf.workspaceId : '');
   const cliPath = resolveCliPath({ configured: conf.cliPath });
   const timeoutMs = Number.isFinite(Number(conf.timeoutMs)) && Number(conf.timeoutMs) > 0
     ? Number(conf.timeoutMs) : 30_000;
@@ -424,6 +429,41 @@ export function createMulticaClient({
     return list.slice(0, limit);
   }
 
+  /**
+   * 当前 profile 能进的全部工作区。`workspace list` 不需要 `--workspace-id`，
+   * 所以这里绕开 globalArgs 里的工作区参数，只带 profile。
+   */
+  async function listWorkspaces() {
+    const list = await callWithoutWorkspace(['workspace', 'list', '--output', 'json']);
+    const items = Array.isArray(list) ? list : (Array.isArray(list?.workspaces) ? list.workspaces : []);
+    return items
+      .filter((item) => item && typeof item.id === 'string' && looksLikeUuid(item.id))
+      .map((item) => ({
+        id: item.id,
+        name: typeof item.name === 'string' ? item.name : null,
+        slug: typeof item.slug === 'string' ? item.slug : null,
+      }));
+  }
+
+  /** 本工作区（workspaceId）里的 agent 列表，用于自动找到 Mika。 */
+  async function listAgents() {
+    const list = await call(['agent', 'list', '--output', 'json']);
+    const items = Array.isArray(list) ? list : (Array.isArray(list?.agents) ? list.agents : []);
+    return items
+      .filter((item) => item && typeof item.id === 'string')
+      .map((item) => ({
+        id: item.id,
+        name: typeof item.name === 'string' ? item.name : null,
+        archived: Boolean(item.archived_at || item.archived),
+      }));
+  }
+
+  async function callWithoutWorkspace(args) {
+    if (!workspaceId) return call(args);
+    const bare = createMulticaClient({ cfg: { ...cfg, multica: { ...conf, workspaceId: '' } }, run, now, sleep });
+    return bare._call(args);
+  }
+
   async function cancelTask(runId, { issueRef = null } = {}) {
     const args = ['issue', 'cancel-task', String(runId)];
     if (issueRef) args.push('--issue', String(issueRef));
@@ -432,7 +472,9 @@ export function createMulticaClient({
   }
 
   return {
-    configured: Boolean(profile && workspaceId),
+    // 只要 profile 在就能用：工作区由调用方按绑定指定，或者自动发现。
+    configured: Boolean(profile),
+    hasWorkspace: Boolean(workspaceId),
     profile,
     workspaceId,
     cliPath,
@@ -447,6 +489,13 @@ export function createMulticaClient({
     postComment,
     listComments,
     cancelTask,
+    listWorkspaces,
+    listAgents,
+    /** 同一套 profile / CLI，换一个工作区。空值返回默认工作区的客户端。 */
+    forWorkspace: (id) => (typeof id === 'string' && id && id !== workspaceId
+      ? createMulticaClient({ cfg, run, now, sleep, workspaceOverride: id })
+      : createMulticaClient({ cfg, run, now, sleep, workspaceOverride: workspaceId || null })),
+    _call: call,
     /** 便于诊断：不发起调用，只描述这套封装打算怎么调用。 */
     describe: () => ({ profile, workspace_id: workspaceId, cli_path: cliPath, timeout_ms: timeoutMs, retries }),
     _now: now,
