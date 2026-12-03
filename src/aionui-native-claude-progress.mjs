@@ -1,12 +1,13 @@
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { createPairedSessionStore } from '../scripts/aionui-pair.mjs';
+import { DEMO_WORKSPACE } from './paths.mjs';
 
 const BASE_URL = 'http://127.0.0.1:25808';
 const CONVERSATION_ID = '304a6a5a';
 const ASSISTANT_ID = 'bare:2d23ff1c';
 const AGENT_ID = '2d23ff1c';
-const WORKSPACE = '/Users/sirius/chatgpt-aion-bridge/workspaces/demo-research';
+const WORKSPACE = DEMO_WORKSPACE;
 const EXPECTED_REPLY = 'CLAUDE-BRIDGE-OK';
 const SESSION_COOKIE_NAMES = ['aionui-webhost-session', 'aionui-session'];
 const COOKIE_VALUE = /^[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]+$/u;

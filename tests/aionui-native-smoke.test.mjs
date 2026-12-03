@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createSmoke } from "../scripts/aionui-native-smoke.mjs";
+import { DEMO_WORKSPACE } from "../src/paths.mjs";
 
 const CSRF_TOKEN = "0123456789abcdef".repeat(4);
 const SESSION = {
@@ -171,7 +172,7 @@ test("includes the optional workspace and name in the create request", async (t)
 test("rejects workspaces outside the allowlist before making HTTP requests", async (t) => {
   const store = await makeStore(t);
   for (const workspace of [
-    "/Users/sirius/chatgpt-aion-bridge/workspaces",
+    path.join(DEMO_WORKSPACE, ".."),
     "workspaces/demo-research",
   ]) {
     let calls = 0;

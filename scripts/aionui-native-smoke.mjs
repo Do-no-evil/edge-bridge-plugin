@@ -3,6 +3,7 @@ import { lstat, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { createPairedSessionStore } from "./aionui-pair.mjs";
+import { DEMO_WORKSPACE } from "../src/paths.mjs";
 
 const BASE_URL = "http://127.0.0.1:25808";
 const CONVERSATIONS_PATH = "/api/conversations";
@@ -12,7 +13,7 @@ const CSRF_TOKEN = /^[a-f0-9]{64}$/u;
 const CONVERSATION_NAME = "ChatGPT Bridge 原生会话连通性测试";
 const MAX_ID_LENGTH = 128;
 const MAX_NAME_LENGTH = 100;
-const ALLOWED_WORKSPACE_ROOT = "/Users/sirius/chatgpt-aion-bridge/workspaces/demo-research";
+const ALLOWED_WORKSPACE_ROOT = DEMO_WORKSPACE;
 
 async function validateWorkspace(workspace) {
   if (workspace === undefined) return { status: "ok" };

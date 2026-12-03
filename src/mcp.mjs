@@ -446,7 +446,7 @@ export const MCP_TOOLS = [
         workspace: {
           type: 'string', minLength: 1, maxLength: 4096,
           const: AIONUI_NATIVE_AIONRS_SESSION_TARGET.workspace,
-          description: '固定工作目录；必须等于 /Users/sirius/chatgpt-aion-bridge/workspaces/demo-research 且位于 Bridge allowed_workspace_roots 内。',
+          description: `固定工作目录；必须等于 ${AIONUI_NATIVE_AIONRS_SESSION_TARGET.workspace} 且位于 Bridge allowed_workspace_roots 内。`,
         },
         approval_confirmed: {
           type: 'boolean', const: true,

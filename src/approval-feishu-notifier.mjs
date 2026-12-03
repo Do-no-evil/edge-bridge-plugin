@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { isWorkspaceAllowed } from './config.mjs';
 import {
@@ -258,7 +259,7 @@ export class ApprovalFeishuNotifier {
    */
   _startCardListener() {
     if (!this.cardActionsEnabled || this.listener || this.closed) return;
-    const cliPath = this.cliPath || '/Users/sirius/.local/bin/lark-cli';
+    const cliPath = this.cliPath || path.join(os.homedir(), '.local', 'bin', 'lark-cli');
     this.listener = new CardActionListener({
       cliPath,
       // 只有确认收到过真实事件，卡片才敢放按钮。

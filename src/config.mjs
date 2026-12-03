@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -7,6 +8,15 @@ import { conversationScopeCovers } from './aionui-conversation-scope.mjs';
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const CONFIG_FILE = path.join(ROOT, 'bridge.config.json');
+
+/**
+ * lark-cli 的默认位置。写死过 `/Users/sirius/.local/bin/lark-cli`——那只是作者
+ * 机器上的安装位置。换机器后默认路径失效，飞书通知会在没人配置过的情况下静默
+ * 停发。按当前用户主目录算，语义不变（本机结果仍是同一个路径）。
+ */
+function defaultLarkCliPath() {
+  return path.join(os.homedir(), '.local', 'bin', 'lark-cli');
+}
 
 const DEFAULTS = {
   host: '127.0.0.1',
@@ -123,7 +133,7 @@ const DEFAULTS = {
   },
   approvalFeishuNotifications: {
     enabled: false,
-    cliPath: '/Users/sirius/.local/bin/lark-cli',
+    cliPath: defaultLarkCliPath(),
     pollIntervalMs: 15_000,
     maxWatchMs: 21_600_000,
     retryCount: 2,
@@ -140,7 +150,7 @@ const DEFAULTS = {
   // 只是不发。
   collaborationStallNotifications: {
     enabled: false,
-    cliPath: '/Users/sirius/.local/bin/lark-cli',
+    cliPath: defaultLarkCliPath(),
     pollIntervalMs: 60_000,
     graceSeconds: 900,
     retryCount: 1,
