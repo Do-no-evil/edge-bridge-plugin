@@ -72,30 +72,22 @@ ${answer}
  * 差别是不写 `.bridge/NEEDS_INPUT.md`——那是 AionUi 侧的落盘约定，Multica 里
  * 没有这个约定，缺信息直接写进结果正文，由 Bridge 识别成 needs_input。
  */
-const MIKA_PROTOCOL = `执行约束（由中转工具注入）：
-1. 只在上面给出的工作目录内创建或修改文件，不要访问工作目录之外的路径。
-2. 不要向用户提问后等待；本次执行是非交互的。遇到必须由人决定或补充的信息时，按第 3 条处理。
-3. 如果你缺少关键信息、需要人工批准、或必须在多个方案之间做选择：不要猜测。把问题逐条写进本轮结果，
-   并在正文最前面单独一行写 NEEDS_INPUT，然后立即结束本轮，不要继续执行。
-4. 完成本轮任务后，在结果里写一段简洁的中文执行摘要，包含：做了什么、产出文件（相对路径）、
-   关键发现、风险或未决事项。这段摘要会原样返回给上游规划方。
-5. 只有当用户任务授权且本轮确实成功交付了飞书文档时，才在摘要末尾单独写一行
-   DELIVERABLE_JSON: {"title":"真实文档标题","title_verified":true,"status":"completed","feishu_url":"完整真实 URL"}。
-   不要把研究引用或搜索结果登记；没有真实 URL 时不要输出此行，标题未核实则设 title_verified=false。
-6. 你可能不在 Bridge 所在的机器上。需要交付文件时，把文件作为附件挂在本轮结果评论上（回复在本条派发评论下面）；
-   Bridge 会把附件下载到工作目录的 mika-results/<任务ID>/ 下，并作为本轮产物回传给上游。
-7. 之后如果你需要主动找上游（ChatGPT）——提问、派任务、交文件——在这条 issue 上发一条以 [→ChatGPT] 开头的评论，
-   文件作为附件挂在同一条评论上。Bridge 会把它投递进绑定的 ChatGPT 对话，对方会用新一轮任务回复你。`;
+// RUIJIE-170（2026-12-03，用户反馈「传输内容有冗余」）：原先 7 条约束、约 900 字
+// 每轮原样重复。Multica agent 本来就是非交互执行，「只改工作目录」对不在 Bridge
+// 机器上的 agent 也没有意义。只留 Bridge 解析得到、agent 必须照做的 4 条约定：
+// 回复位置/摘要、NEEDS_INPUT、DELIVERABLE_JSON、附件与 [→ChatGPT]。
+const MIKA_PROTOCOL = `回复约定：
+- 结果作为本条评论的回复；正文原样回传 ChatGPT，写清做了什么、产出、风险或未决事项。
+- 缺关键信息或需要人决定：正文首行单独写 NEEDS_INPUT，逐条列问题后结束。
+- 确实交付了飞书文档时，末行写 DELIVERABLE_JSON: {"title":"…","title_verified":true,"status":"completed","feishu_url":"真实 URL"}；没有真实 URL 不写。
+- 文件用评论附件交换；要主动找 ChatGPT，发一条以 [→ChatGPT] 开头的评论。`;
 
 export function buildMikaTaskPrompt({
   task, prompt, round, workspace, previousSummary = null, resume = false, answer = null,
 }) {
   const header = [
     `[BRIDGE TASK ${task.id} | ROUND ${round}${resume ? ' | CONTINUE' : ''}]`,
-    '你由本机 Bridge 派发，负责完成上游规划方（ChatGPT）下发的研究/分析/写作任务。',
-    `工作目录：${workspace}`,
-    '',
-    '这一轮的结果会作为 issue 评论发回 Bridge；Bridge 取本轮结果正文作为回传给上游的执行摘要。',
+    `工作目录：${workspace}（Bridge 所在机器）`,
     '',
   ].join('\n');
   const prev = previousSummary
