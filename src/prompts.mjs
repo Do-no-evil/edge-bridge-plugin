@@ -8,11 +8,7 @@ const PROTOCOL = `执行约束（由中转工具注入）：
 5. 如果需要声明产出文件，可写 .bridge/ARTIFACTS.json，内容为相对路径的 JSON 数组；不写也可以，工具会自动收集。
 6. 只有当用户任务授权且本轮确实成功交付了飞书文档时，才在最后摘要单独写一行
    DELIVERABLE_JSON: {"title":"真实文档标题","title_verified":true,"status":"completed","feishu_url":"完整真实 URL"}。
-   不要把研究引用或搜索结果登记；没有真实 URL 时不要输出此行，标题未核实则设 title_verified=false。
-6. 你可能不在 Bridge 所在的机器上。需要交付文件时，把文件作为附件挂在本轮结果评论上（回复在本条派发评论下面）；
-   Bridge 会把附件下载到工作目录的 mika-results/<任务ID>/ 下，并作为本轮产物回传给上游。
-7. 之后如果你需要主动找上游（ChatGPT）——提问、派任务、交文件——在这条 issue 上发一条以 [→ChatGPT] 开头的评论，
-   文件作为附件挂在同一条评论上。Bridge 会把它投递进绑定的 ChatGPT 对话，对方会用新一轮任务回复你。`;
+   不要把研究引用或搜索结果登记；没有真实 URL 时不要输出此行，标题未核实则设 title_verified=false。`;
 
 export function buildNewTaskPrompt({ task, prompt, round, workspace }) {
   return `[BRIDGE TASK ${task.id} | ROUND ${round}]
