@@ -332,7 +332,9 @@ export class TaskManager extends EventEmitter {
   }
 
   _recoverStale() {
-    for (const t of this.store.all()) {
+    // store.all() 按 created_at 倒序；重建队列必须从旧到新，否则重启后同一
+    // issue 的 R7 会排到 R6 前面（RUIJIE-170，Mac 本地验证复现）。
+    for (const t of [...this.store.all()].reverse()) {
       if (t.backend === 'aionui' && t.status === 'queued') {
         this._queueFor(t.workspace).push(t.id);
         continue;

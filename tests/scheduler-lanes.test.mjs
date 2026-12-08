@@ -44,7 +44,7 @@ function setup(t, execution = {}) {
     return task;
   };
   const mika = (issue) => ({ target_type: 'mika', multica_issue_id: issue, conversation_id: issue });
-  return { manager, started, enqueue, mika };
+  return { manager, started, enqueue, mika, cfg };
 }
 
 test('mika tasks on different issues in the same workspace run in parallel', (t) => {
@@ -132,4 +132,24 @@ test('a remote-busy round older than the late-watch window no longer holds the l
   const next = enqueue(mika('issue-feiniu'));
   manager._schedule();
   assert.deepEqual(started, [next.id]);
+});
+
+test('restart recovery rebuilds the queue oldest-first, so the same issue resumes in submit order', async (t) => {
+  const { manager, enqueue, mika, cfg } = setup(t);
+  const r6 = enqueue(mika('issue-feiniu'));
+  const r7 = enqueue(mika('issue-feiniu'));
+  manager.store.get(r6.id).created_at = new Date(Date.now() - 60_000).toISOString();
+  manager.store.save(manager.store.get(r6.id));
+
+  // 等价于进程重启：同一个 dataDir 重新 new 一个 Manager。
+  const restarted = new TaskManager(cfg, {});
+  const started = [];
+  restarted._run = async (task) => {
+    started.push(task.id);
+    task.status = 'running';
+    restarted.running.set(task.id, task);
+  };
+  assert.deepEqual(restarted.queues.get(r6.workspace), [r6.id, r7.id]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(started, [r6.id], '重启后先派 R6，R7 继续排队');
 });
