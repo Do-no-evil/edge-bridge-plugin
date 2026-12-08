@@ -4090,6 +4090,9 @@ export class TaskManager extends EventEmitter {
   }
 
   view(task) {
+    const remoteStillRunning = task?.target_type === 'mika' && task.status === 'timeout'
+      && Boolean(task.multica_run_id)
+      && ['awaiting_run_terminal', 'run_active'].includes(task.aionui_status?.reconciliation?.status);
     if (!task) return null;
     const businessResult = assessTaskResult(task);
     const effectiveResult = effectiveResultFields(task);
@@ -4154,7 +4157,15 @@ export class TaskManager extends EventEmitter {
       effective_status: task.aionui_status?.reconciliation?.status === 'late_completed'
         || (task.aionui_status?.late_completion
           && LATE_COMPLETION_STATUSES.includes(task.aionui_status.late_completion.status))
-        ? 'late_completed' : task.status,
+        ? 'late_completed' : (remoteStillRunning ? 'remote_running' : task.status),
+      // RUIJIE-170：mika 长任务超过本地等待时限后，status 是 timeout，但 Multica
+      // 上那条 run 还在正常干活。只看 timeout 的调用方（ChatGPT）会以为卡死、
+      // 想重派或拆任务。这里明确告诉它：远端仍在执行，结果会自动回传，别重派。
+      ...(remoteStillRunning ? {
+        status_note: 'Bridge 本地等待已到时限（timeout_seconds），但 Mika 在 Multica 上仍在执行这一轮'
+          + `（run ${task.multica_run_id}）。这不是卡死：run 结束后 Bridge 会自动读取结果并回传，`
+          + '不要重新派发同一轮，否则会有两轮同时改同一份产物。',
+      } : {}),
       // 迟到完成的持久证据。只有锚点核实过的那一份才展开摘要与产物；没核实
       // （锚点对不上、仍在审批）只留状态与原因，避免把不可信的内容摆成结果。
       late_completion: task.aionui_status?.late_completion

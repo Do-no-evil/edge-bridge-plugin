@@ -859,7 +859,11 @@ test('a mika task that times out records an explicit terminal state, not the las
   // 有 run 锚点：之后可以只读跟进到终态。
   assert.equal(task.aionui_status.reconciliation.status, 'awaiting_run_terminal');
   assert.equal(task.aionui_status.reconciliation.run_id, RUN_ID);
-  assert.equal(manager.view(task).effective_status, 'timeout');
+  // 本地 status 仍是 timeout（台账不改），但对外要说清楚远端还在跑、别重派。
+  const view = manager.view(task);
+  assert.equal(view.status, 'timeout');
+  assert.equal(view.effective_status, 'remote_running');
+  assert.match(view.status_note, /仍在执行/);
 });
 
 test('a run that reaches completed after the timeout is claimed as late_completed and queued once', async (t) => {

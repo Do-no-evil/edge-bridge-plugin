@@ -1265,7 +1265,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'get_task',
-    description: '查询任务实际后端状态、AionUi 会话 ID、执行摘要、产出文件清单、错误信息与待人工回答的问题（不阻塞）。若 AionUi runtime 报告 waiting_confirmation，会安全标记 awaiting_approval 并提示切换到原会话由用户处理。',
+    description: '查询任务实际后端状态、AionUi 会话 ID、执行摘要、产出文件清单、错误信息与待人工回答的问题（不阻塞）。若 AionUi runtime 报告 waiting_confirmation，会安全标记 awaiting_approval 并提示切换到原会话由用户处理。Mika 任务 status=timeout 但 effective_status=remote_running 时，表示只是 Bridge 本地等待到时，Multica 上仍在执行：结果会自动回传，不要重派、不要拆任务重做，看 status_note。',
     inputSchema: {
       type: 'object',
       properties: { task_id: TASK_ID },
