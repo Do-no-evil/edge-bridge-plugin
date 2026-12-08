@@ -2058,13 +2058,18 @@ export class BrowserReturnBroker {
    */
   _runningTaskFor(conversationId) {
     if (typeof conversationId !== 'string' || !conversationId) return null;
+    // 真正在跑的优先；没有在跑的才报排队中的那条。之前取到哪条算哪条，
+    // queued 的任务会被下游当成「在跑」（RUIJIE-170：飞牛 R7 排队却显示执行中）。
+    let pending = null;
     for (const task of this.manager.store?.all?.() || []) {
       if (!task || TASK_TERMINAL_STATUSES.has(task.status)) continue;
       if (task.conversation_id !== conversationId
         && task.accepted_native_conversation_id !== conversationId) continue;
-      return { id: typeof task.id === 'string' ? task.id : null, status: task.status || null };
+      const row = { id: typeof task.id === 'string' ? task.id : null, status: task.status || null, task };
+      if (task.status === 'running') return row;
+      pending ||= row;
     }
-    return null;
+    return pending;
   }
 
   /**
@@ -2743,6 +2748,33 @@ export class BrowserReturnBroker {
           : 'BridgeWatch 未运行或结论已过期，读不到判定结果';
       }
 
+      // 这条对话的任务其实还在本地排队（没派发、没有 started_at）：不管
+      // BridgeWatch 怎么判，都不能说「执行中」。改成排队中并写明原因。
+      if (binding.running_task_status === 'queued' && (status === 'running' || source === 'bridge_fallback')) {
+        source = 'bridge_queue';
+        level = 2;
+        status = 'queued';
+        statusLabel = '排队中';
+        const q = binding.queue;
+        const why = !q ? '等待调度'
+          : q.reason === 'same_lane_busy' ? `同一项目还有任务在跑（${q.blocked_by.join('、')}）`
+            : q.reason === 'earlier_task_in_lane' ? `排在同一项目更早的任务之后（${q.blocked_by.join('、')}）`
+              : q.reason === 'global_limit' ? `全局并发已满（${q.running_total}/${q.max_concurrent}）`
+                : '等待调度';
+        evidence = `任务 ${binding.running_task_id} 排队中，尚未派发：${why}`;
+        since = null;
+      }
+
+      if (mika && binding.running_task_status === 'running' && binding.remote_started === false
+        && (status === 'running' || source === 'bridge_fallback')) {
+        source = 'bridge_queue';
+        level = 2;
+        status = 'dispatched';
+        statusLabel = '已派发';
+        evidence = `任务 ${binding.running_task_id} 已发到 issue，Multica 还没有开始执行`;
+        since = null;
+      }
+
       const sinceMs = since ? Date.parse(since) : NaN;
       return {
         chatgpt_conversation_id: chatId,
@@ -2791,6 +2823,8 @@ export class BrowserReturnBroker {
         stalled: count((item) => item.attention_level === 3),
         waiting: count((item) => item.attention_level === 2),
         running: count((item) => item.attention_level === 1),
+        queued: count((item) => item.status === 'queued'),
+        dispatched: count((item) => item.status === 'dispatched'),
         idle: count((item) => item.attention_level === 0),
         unknown: count((item) => item.attention_level == null),
       },
@@ -2841,6 +2875,8 @@ export class BrowserReturnBroker {
       const mika = identity.target_type === MIKA_TARGET;
       const conversation = known.get(binding.aionui_conversation_id) || null;
       const running = this._runningTaskFor(binding.aionui_conversation_id);
+      const queueInfo = running?.status === 'queued' && typeof this.manager.queueReason === 'function'
+        ? this.manager.queueReason(running.task) : null;
       rows.push({
         chatgpt_conversation_id: binding.chatgpt_conversation_id,
         target_type: mika ? MIKA_TARGET
@@ -2857,6 +2893,11 @@ export class BrowserReturnBroker {
         auto_submit: binding.auto_submit === true,
         running_task_id: running?.id || null,
         running_task_status: running?.status || null,
+        queue: queueInfo,
+        // mika 任务进了 running 只说明 Bridge 已经把评论发到 issue 上；Multica
+        // 侧真正接手（有 run id）之前不算「在执行」。
+        remote_started: mika && running?.status === 'running'
+          ? Boolean(running.task?.multica_run_id) : null,
         ...this._titleFields(binding.chatgpt_conversation_id),
       });
     }

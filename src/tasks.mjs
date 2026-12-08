@@ -62,6 +62,19 @@ const SOFT_TIMEOUT_MAX_INTERVAL_MS = 5 * 60_000;
 const UNANCHORED_IDLE_MAX_POLLS = 3;
 
 /**
+ * 不同 issue 的 mika 任务会并行跑在同一个 Bridge 工作目录下，各自把远端附件
+ * 下载到 mika-results/<任务ID>/。按工作目录快照收产物时，别的任务同期下载的
+ * 文件也会被扫进来——这里只排除「属于别的任务的 mika-results 子目录」。
+ */
+function withoutOtherMikaResults(artifacts, taskId) {
+  if (!Array.isArray(artifacts)) return artifacts;
+  return artifacts.filter((artifact) => {
+    const rel = String(artifact?.path || '').split(/[\\/]+/u);
+    return !(rel[0] === 'mika-results' && rel[1] && rel[1] !== taskId);
+  });
+}
+
+/**
  * 回合推进指纹的观察记录：指纹变了就把 activity_changed_at 记成这一次观察的
  * 时间；没变就沿用上次的时间。随任务记录落盘，Bridge 重启后接着算。
  * reader 没给指纹时清空，避免用旧指纹误判停滞。
@@ -1172,26 +1185,96 @@ export class TaskManager extends EventEmitter {
     queueMicrotask(() => this._schedule());
   }
 
+  /**
+   * 调度通道（lane）：同一通道内串行，不同通道互不等待。
+   *
+   * RUIJIE-170（2026-12-08）：原来所有任务按 Bridge 工作目录排队、每个目录只跑
+   * 一个。两个独立的 mika 项目（RUIJIE-254 / RUIJIE-276）都落在默认工作目录
+   * demo-research 下，于是 Pax8 的长任务跑了 50 多分钟，飞牛 R5–R7 一直
+   * queued。mika 任务实际在 Multica 远端执行，只往本地 mika-results/<任务ID>/
+   * 下载产物，不和本地 Agent 抢工作目录，所以按 issue 分通道：同一 issue 有序、
+   * 不同 issue 并行。其它任务（本地 AionUi 等）仍按工作目录，行为不变。
+   */
+  _laneOf(task) {
+    if (task?.target_type === 'mika') {
+      const issueId = task.multica_issue_id || task.conversation_id;
+      if (issueId) return `mika:${issueId}`;
+    }
+    return `ws:${task?.workspace}`;
+  }
+
+  _laneLimit(lane) {
+    const exec = this.cfg.execution || {};
+    return lane.startsWith('mika:')
+      ? Math.max(1, Number(exec.maxConcurrentPerProject) || 1)
+      : Math.max(1, Number(exec.maxConcurrentPerWorkspace) || 1);
+  }
+
+  /**
+   * 排队中的任务为什么还没派发。只读：调度通道、同通道里挡着它的任务、全局
+   * 并发占用。BridgeWatch / monitor_overview / get_task 用它说明排队原因，
+   * 而不是笼统地说「执行中」。
+   */
+  queueReason(task) {
+    const lane = this._laneOf(task);
+    const globalMax = Math.max(1, Number(this.cfg.execution?.maxConcurrent) || 4);
+    const sameLane = [...this.running.values()].filter((active) => this._laneOf(active) === lane);
+    const blockedBy = sameLane.map((active) => active.id);
+    let reason;
+    if (blockedBy.length >= this._laneLimit(lane)) {
+      reason = 'same_lane_busy';
+    } else if (this.running.size >= globalMax) {
+      reason = 'global_limit';
+    } else {
+      const queue = this.queues.get(task.workspace) || [];
+      const ahead = queue.slice(0, Math.max(0, queue.indexOf(task.id)))
+        .filter((id) => { const other = this.store.get(id); return other && this._laneOf(other) === lane; });
+      reason = ahead.length ? 'earlier_task_in_lane' : 'awaiting_scheduler';
+      if (ahead.length) blockedBy.push(...ahead);
+    }
+    return {
+      lane,
+      reason,
+      blocked_by: blockedBy,
+      running_total: this.running.size,
+      max_concurrent: globalMax,
+      lane_limit: this._laneLimit(lane),
+    };
+  }
+
   _schedule() {
-    const max = this.cfg.execution?.maxConcurrentPerWorkspace || 1;
-    for (const [ws, queue] of this.queues) {
-      while (queue.length) {
-        const running = [...this.running.values()].filter((t) => t.workspace === ws).length;
-        if (running >= max) break;
-        const id = queue.shift();
+    const globalMax = Math.max(1, Number(this.cfg.execution?.maxConcurrent) || 4);
+    const runningPerLane = new Map();
+    let runningTotal = this.running.size;
+    for (const active of this.running.values()) {
+      const lane = this._laneOf(active);
+      runningPerLane.set(lane, (runningPerLane.get(lane) || 0) + 1);
+    }
+    for (const [, queue] of this.queues) {
+      // 本轮已经有任务在排队等待的通道：后面同通道的任务不能插队。
+      const waitingLanes = new Set();
+      for (let i = 0; i < queue.length;) {
+        const id = queue[i];
         const task = this.store.get(id);
-        if (!task || task.status !== 'queued') continue;
-        const projectConflict = task.backend === 'aionui' && task.project_key &&
-          [...this.running.values()].some((active) => active.backend === 'aionui'
-            && active.project_key === task.project_key
-            && active.workspace === task.workspace);
-        const conversationConflict = task.conversation_id && [...this.running.values()].some(
-          (active) => active.conversation_id === task.conversation_id
-        );
-        if (projectConflict || conversationConflict) {
-          queue.unshift(id);
-          break;
+        if (!task || task.status !== 'queued') { queue.splice(i, 1); continue; }
+        const lane = this._laneOf(task);
+        const blocked = waitingLanes.has(lane)
+          || runningTotal >= globalMax
+          || (runningPerLane.get(lane) || 0) >= this._laneLimit(lane)
+          || (task.backend === 'aionui' && task.project_key
+            && [...this.running.values()].some((active) => active.backend === 'aionui'
+              && active.project_key === task.project_key
+              && active.workspace === task.workspace))
+          || (task.conversation_id && [...this.running.values()].some(
+            (active) => active.conversation_id === task.conversation_id));
+        if (blocked) {
+          waitingLanes.add(lane);
+          i += 1;
+          continue;
         }
+        queue.splice(i, 1);
+        runningTotal += 1;
+        runningPerLane.set(lane, (runningPerLane.get(lane) || 0) + 1);
         this._run(task).catch((err) => {
           task.status = 'failed';
           task.error = task.backend === 'aionui'
@@ -3444,7 +3527,9 @@ export class TaskManager extends EventEmitter {
         taskStatus: artifactStatus,
         baseline: task.artifact_baseline,
       });
-      artifacts = collection.artifacts;
+      artifacts = task.target_type === 'mika'
+        ? withoutOtherMikaResults(collection.artifacts, task.id)
+        : collection.artifacts;
       artifactCollectionStatus = collection.status;
       artifactCollectionReason = collection.reason || null;
       if (collection.status !== 'ready') artifactCollectionReason = describeCollectionFailure(collection);
@@ -3987,6 +4072,8 @@ export class TaskManager extends EventEmitter {
     return {
       task_id: task.id,
       status: task.status,
+      // 只有排队中的任务才有：为什么还没派发、被谁挡着（RUIJIE-170）。
+      ...(task.status === 'queued' ? { queue: this.queueReason(task) } : {}),
       round: task.round,
       attempts: task.attempts,
       // backend 缺省值曾经写成 codex_cli：16 条早期任务没有这个字段，于是
