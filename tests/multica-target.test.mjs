@@ -2010,3 +2010,27 @@ test('the dispatch prompt tells the agent how to return files and how to reach C
   assert.match(prompt, /附件/u);
   assert.match(prompt, /\[→ChatGPT\]/u);
 });
+
+test('cancel_task stops the remote run of a mika round that already timed out locally, and frees the lane', async (t) => {
+  const root = tmpRoot(t);
+  const workspace = path.join(root, 'workspace');
+  const fake = fakeMultica({ cancelTask: async () => ({ status: 'cancelled' }) });
+  const manager = managerWith(root, fake);
+  manager.__bindings = { [CHAT]: mikaBinding({ workspace }) };
+  const task = submitDetached(manager, {
+    backend: 'aionui', chatgpt_conversation_id: CHAT, prompt: 'x', workspace,
+  });
+  task.status = 'timeout';
+  task.multica_run_id = RUN_ID;
+  task.finished_at = new Date().toISOString();
+  task.aionui_status = { reconciliation: { status: 'run_active' } };
+  manager.store.save(task);
+  assert.equal(manager._remoteBusyMika().length, 1);
+
+  const after = await manager.cancel(task.id);
+  assert.deepEqual(fake.calls.find((c) => c[0] === 'cancelTask'), ['cancelTask', RUN_ID, ISSUE_ID]);
+  assert.equal(after.status, 'timeout', '本地台账仍记超时');
+  assert.equal(after.aionui_status.reconciliation.status, 'run_ended_unsuccessfully');
+  assert.equal(after.aionui_status.multica_cancel.remote, 'cancelled_after_timeout');
+  assert.equal(manager._remoteBusyMika().length, 0, '通道放行');
+});

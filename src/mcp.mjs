@@ -1319,7 +1319,8 @@ export const MCP_TOOLS = [
     name: 'cancel_task',
     description: '取消排队任务或独立 codex_cli 进程。AionUi 正在执行的回合请在 AionUi 会话里停止；桥接会继续报告该会话的真实状态。'
       + 'Mika 目标（绑定到 Multica issue 的任务）支持真正的远程取消：Bridge 会调用 Multica 的 cancel-task；'
-      + '远程取消失败时本地任务保持运行态并如实返回错误，不会假装已停。',
+      + '远程取消失败时本地任务保持运行态并如实返回错误，不会假装已停。'
+      + 'Mika 任务本地已 timeout 但 effective_status=remote_running（远端 run 仍在跑、同项目下一轮在排队）时，也可以取消：停掉远端 run 并放行下一轮。',
     inputSchema: {
       type: 'object',
       properties: { task_id: TASK_ID },

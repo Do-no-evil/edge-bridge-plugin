@@ -1077,6 +1077,12 @@ export class TaskManager extends EventEmitter {
   cancel(id) {
     const task = this.store.get(id);
     if (!task) throw new NotFound(`任务不存在: ${id}`);
+    // 本地已超时、但 Multica 上那条 run 还在跑的 mika 任务：它仍占着同一 issue
+    // 的通道（_remoteBusyMika），下一轮会一直排队。这时取消必须可用——停掉的是
+    // 远端 run，本地台账仍记 timeout（RUIJIE-170：飞牛 R8 被 R7 挡住、取消被拒）。
+    if (task.target_type === 'mika' && task.status === 'timeout' && this._isRemoteBusyMika(task)) {
+      return this._cancelRemoteAfterTimeout(task);
+    }
     if (TERMINAL.has(task.status)) throw new BadRequest(`任务已结束（${task.status}），无法取消`);
     // mika 目标有真正的远程取消：Multica 的 `issue cancel-task`。这不是「请去
     // 界面里停」那种只能靠人的路径，所以它先于下面那条 AionUi 的分支处理。
@@ -1166,6 +1172,36 @@ export class TaskManager extends EventEmitter {
     return task;
   }
 
+  async _cancelRemoteAfterTimeout(task) {
+    const issueId = task.multica_issue_id || task.conversation_id || null;
+    const runId = task.multica_run_id;
+    try {
+      await this._multicaFor(task).cancelTask(runId, { issueRef: issueId });
+    } catch (err) {
+      throw new BadRequest(
+        `远程取消失败（${err?.code || 'MULTICA_CANCEL_FAILED'}）：${String(err?.message || err).slice(0, 300)}；`
+        + '该 run 可能仍在执行，同一项目的下一轮会继续排队。请稍后重试或在 Multica 里直接停止。'
+      );
+    }
+    const at = nowIso();
+    task.aionui_status = {
+      ...(task.aionui_status || {}),
+      multica_cancel: { remote: 'cancelled_after_timeout', run_id: runId, at },
+      reconciliation: {
+        ...(task.aionui_status?.reconciliation || {}),
+        status: 'run_ended_unsuccessfully',
+        run_state: 'cancelled',
+        effective_status: task.status,
+        observed_at: at,
+      },
+    };
+    task.history = [...(task.history || []), { at, status: task.status, note: 'multica_remote_cancelled_after_timeout' }];
+    this.store.save(task);
+    this.emit('task', this.view(task));
+    queueMicrotask(() => this._schedule());
+    return task;
+  }
+
   _markMikaCancelled(task, { remote, run_id = null, note = null } = {}) {
     task.status = 'cancelled';
     task.error = '已被调用方取消';
@@ -1227,13 +1263,17 @@ export class TaskManager extends EventEmitter {
    * 宁可多等一轮观察，不和远端撞车）。24 小时后迟到观察也不再跟，
    * 这里同步放手，免得一条查不到终态的 run 把通道永久锁死。
    */
+  _isRemoteBusyMika(task, now = Date.now()) {
+    return task?.target_type === 'mika'
+      && task.status === 'timeout'
+      && typeof task.multica_run_id === 'string' && Boolean(task.multica_run_id)
+      && ['awaiting_run_terminal', 'run_active', 'unavailable'].includes(task.aionui_status?.reconciliation?.status)
+      && !(now - Date.parse(task.finished_at || '') > REMOTE_BUSY_MAX_MS);
+  }
+
   _remoteBusyMika() {
     const now = Date.now();
-    return (this.store?.all?.() || []).filter((task) => task?.target_type === 'mika'
-      && task.status === 'timeout'
-      && typeof task.multica_run_id === 'string' && task.multica_run_id
-      && ['awaiting_run_terminal', 'run_active', 'unavailable'].includes(task.aionui_status?.reconciliation?.status)
-      && !(now - Date.parse(task.finished_at || '') > REMOTE_BUSY_MAX_MS));
+    return (this.store?.all?.() || []).filter((task) => this._isRemoteBusyMika(task, now));
   }
 
   queueReason(task) {
