@@ -80,7 +80,9 @@ const MIKA_PROTOCOL = `回复约定：
 - 缺关键信息或需要人决定：正文首行单独写 NEEDS_INPUT，逐条列问题后结束。
 - 确实交付了飞书文档时，末行写 DELIVERABLE_JSON: {"title":"…","title_verified":true,"status":"completed","feishu_url":"真实 URL"}；没有真实 URL 不写。
 - 文件用评论附件交换；要主动找 ChatGPT，发一条以 [→ChatGPT] 开头的评论。
-- 飞书文档：任务要求写飞书时，直接用你本机已登录的 lark-cli / 飞书 skill 完成（只动任务点名的文档或任务要求新建的文档），写后回读核对；不要改走 Bridge 的委托写入接口（那条路依赖 AionUi 会话）。本机没有可用的 lark-cli 身份时，把内容作为附件交回并说明。`;
+- 飞书文档：任务要求写飞书时，直接用你本机已登录的 lark-cli / 飞书 skill 完成（只动任务点名的文档或任务要求新建的文档），写后回读核对；不要改走 Bridge 的委托写入接口（那条路依赖 AionUi 会话）。本机没有可用的 lark-cli 身份时，把内容作为附件交回并说明。
+- 时限：按本轮写明的时限交付；没写就是 25 分钟（Bridge 默认等 30 分钟）。到点交已完成部分，并列出没做完的项，不要自行延长。
+- 不打转：某张图或某个网页取不到（cookie 弹窗、403、渲染卡住），试一次就放弃，把网址列进未完成项；方案定一次就执行，不反复重新规划；排版不追求完美，没写的要求不做。`;
 
 export function buildMikaTaskPrompt({
   task, prompt, round, workspace, previousSummary = null, resume = false, answer = null,

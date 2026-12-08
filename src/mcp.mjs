@@ -1006,7 +1006,10 @@ export const MCP_TOOLS = [
       '绑定到 Mika 时，Bridge 把本轮写进那条绑定 issue 的评论，由 Multica 侧跑一轮并把结果作为摘要回传；' +
       '此时 conversation_id 是 Multica issue ID，agent 为 mika，工具参数与 AionUi 路径完全相同——不需要也不能指定目标。' +
       '绑定到 Mika 时，飞书文档的创建与编辑直接写进本轮任务交给 Mika，由它用自己已登录的 lark-cli 写入并回读核对；' +
-      '不要要求 Mika 改用 feishu_docx_delegated_* 委托接口——那些接口依赖 AionUi 原生会话，Mika 用不了。',
+      '不要要求 Mika 改用 feishu_docx_delegated_* 委托接口——那些接口依赖 AionUi 原生会话，Mika 用不了。' +
+      '给 Mika 写 prompt 时按这个结构，越短越好（一般 800 字以内）：目标（一句话，含基线文档/版本）｜必改（编号，≤5 条，每条一句话写清改成什么）｜不做｜交付物｜时限（≤25 分钟，到点交半成品）。' +
+      '硬规则：一轮只做一类事，找图/截图/排版不和改文字放在同一轮；不复述前几轮的经过和执行状态（前一轮是否结束由 Bridge 调度保证）；' +
+      '不写「尽可能」「逐项全面核实」这类开放式要求；回复约定 Bridge 会自动附上，不要重复。',
     inputSchema: {
       type: 'object',
       properties: {

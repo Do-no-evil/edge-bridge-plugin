@@ -2034,3 +2034,13 @@ test('cancel_task stops the remote run of a mika round that already timed out lo
   assert.equal(after.aionui_status.multica_cancel.remote, 'cancelled_after_timeout');
   assert.equal(manager._remoteBusyMika().length, 0, '通道放行');
 });
+
+test('the dispatch prompt sets a default time limit and the no-looping rule', () => {
+  // RUIJIE-170：R17/R7 各跑两小时——反复找图、反复规划、反复抠排版。
+  const prompt = buildMikaTaskPrompt({
+    task: { id: 'task_x' }, prompt: 'p', round: 1, workspace: '/w',
+  });
+  assert.match(prompt, /25 分钟/u);
+  assert.match(prompt, /到点交已完成部分/u);
+  assert.match(prompt, /试一次就放弃/u);
+});
