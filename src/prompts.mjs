@@ -72,11 +72,15 @@ ${answer}
 // 每轮原样重复。Multica agent 本来就是非交互执行，「只改工作目录」对不在 Bridge
 // 机器上的 agent 也没有意义。只留 Bridge 解析得到、agent 必须照做的 4 条约定：
 // 回复位置/摘要、NEEDS_INPUT、DELIVERABLE_JSON、附件与 [→ChatGPT]。
+// 2026-12-08（RUIJIE-170）：飞书写入由 Mika 用自己的 lark-cli 直接完成。之前
+// Mika 被要求遵循 Bridge 委托写入规范，而委托写入要经过 AionUi 原生会话；
+// Mika 在 Multica 里没有这条通道，结果第三轮起飞书一直写不进去。
 const MIKA_PROTOCOL = `回复约定：
 - 结果作为本条评论的回复；正文原样回传 ChatGPT，写清做了什么、产出、风险或未决事项。
 - 缺关键信息或需要人决定：正文首行单独写 NEEDS_INPUT，逐条列问题后结束。
 - 确实交付了飞书文档时，末行写 DELIVERABLE_JSON: {"title":"…","title_verified":true,"status":"completed","feishu_url":"真实 URL"}；没有真实 URL 不写。
-- 文件用评论附件交换；要主动找 ChatGPT，发一条以 [→ChatGPT] 开头的评论。`;
+- 文件用评论附件交换；要主动找 ChatGPT，发一条以 [→ChatGPT] 开头的评论。
+- 飞书文档：任务要求写飞书时，直接用你本机已登录的 lark-cli / 飞书 skill 完成（只动任务点名的文档或任务要求新建的文档），写后回读核对；不要改走 Bridge 的委托写入接口（那条路依赖 AionUi 会话）。本机没有可用的 lark-cli 身份时，把内容作为附件交回并说明。`;
 
 export function buildMikaTaskPrompt({
   task, prompt, round, workspace, previousSummary = null, resume = false, answer = null,
