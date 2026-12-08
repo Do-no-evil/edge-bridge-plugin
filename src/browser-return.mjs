@@ -2759,6 +2759,7 @@ export class BrowserReturnBroker {
         const why = !q ? '等待调度'
           : q.reason === 'same_lane_busy' ? `同一项目还有任务在跑（${q.blocked_by.join('、')}）`
             : q.reason === 'earlier_task_in_lane' ? `排在同一项目更早的任务之后（${q.blocked_by.join('、')}）`
+              : q.reason === 'remote_run_still_active' ? `同一项目上一轮在 Multica 上还没结束（${q.blocked_by.join('、')}）`
               : q.reason === 'global_limit' ? `全局并发已满（${q.running_total}/${q.max_concurrent}）`
                 : '等待调度';
         evidence = `任务 ${binding.running_task_id} 排队中，尚未派发：${why}`;

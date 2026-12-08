@@ -93,3 +93,43 @@ test('non-mika tasks keep the per-workspace serial behaviour', (t) => {
   manager._schedule();
   assert.deepEqual(started, [first.id]);
 });
+
+test('after a restart, a timed-out mika round whose remote run may still be active keeps its issue lane', (t) => {
+  const { manager, started, enqueue, mika } = setup(t);
+  // 重启后的样子：R5 被 _recoverStale 落成 timeout，远端 run 还没给出终态。
+  const r5 = enqueue({
+    ...mika('issue-feiniu'),
+    status: 'timeout',
+    multica_run_id: 'run-r5',
+    finished_at: new Date().toISOString(),
+    aionui_status: { reconciliation: { status: 'awaiting_run_terminal' } },
+  });
+  manager.queues.get(r5.workspace).splice(0, 1);
+  const r6 = enqueue(mika('issue-feiniu'));
+  const other = enqueue(mika('issue-pax8'));
+  manager._schedule();
+  assert.deepEqual(started, [other.id], '同 issue 的 R6 不能和远端还在跑的 R5 撞车');
+  const view = manager.view(manager.store.get(r6.id));
+  assert.equal(view.queue.reason, 'remote_run_still_active');
+  assert.deepEqual(view.queue.blocked_by, [r5.id]);
+
+  // 迟到观察拿到远端终态后放行。
+  r5.aionui_status = { reconciliation: { status: 'run_ended_unsuccessfully' } };
+  manager._schedule();
+  assert.deepEqual(started, [other.id, r6.id]);
+});
+
+test('a remote-busy round older than the late-watch window no longer holds the lane', (t) => {
+  const { manager, started, enqueue, mika } = setup(t);
+  const stale = enqueue({
+    ...mika('issue-feiniu'),
+    status: 'timeout',
+    multica_run_id: 'run-old',
+    finished_at: new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString(),
+    aionui_status: { reconciliation: { status: 'run_active' } },
+  });
+  manager.queues.get(stale.workspace).splice(0, 1);
+  const next = enqueue(mika('issue-feiniu'));
+  manager._schedule();
+  assert.deepEqual(started, [next.id]);
+});

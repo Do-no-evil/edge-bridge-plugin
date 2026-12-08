@@ -60,6 +60,8 @@ const SOFT_TIMEOUT_MAX_INTERVAL_MS = 5 * 60_000;
 // 重启后接着算。取 3：一轮真实的流式执行 runtime 不会停在 idle，3 次连续
 // idle 足以排除瞬时观察；又不至于把任务挂到软超时上限。
 const UNANCHORED_IDLE_MAX_POLLS = 3;
+// 远端 run 可能还活着的超时 mika 任务最多占通道多久；与迟到完成观察的 maxAgeMs 一致。
+const REMOTE_BUSY_MAX_MS = 24 * 60 * 60 * 1000;
 
 /**
  * 不同 issue 的 mika 任务会并行跑在同一个 Bridge 工作目录下，各自把远端附件
@@ -1215,14 +1217,32 @@ export class TaskManager extends EventEmitter {
    * 并发占用。BridgeWatch / monitor_overview / get_task 用它说明排队原因，
    * 而不是笼统地说「执行中」。
    */
+  /**
+   * 本地已经不等、但 Multica 远端那条 run 可能还在跑的 mika 任务：Bridge 重启
+   * 时被落成 timeout，或者本地等待超时。它们不在 this.running 里，但同一 issue
+   * 再派发下一轮就会和远端那条撞在一起（Mac 本地验证 acbdf34 时复现）。所以
+   * 在迟到观察给出终态之前，照样占着它那条通道（一时读不到 run 列表也算占着，
+   * 宁可多等一轮观察，不和远端撞车）。24 小时后迟到观察也不再跟，
+   * 这里同步放手，免得一条查不到终态的 run 把通道永久锁死。
+   */
+  _remoteBusyMika() {
+    const now = Date.now();
+    return (this.store?.all?.() || []).filter((task) => task?.target_type === 'mika'
+      && task.status === 'timeout'
+      && typeof task.multica_run_id === 'string' && task.multica_run_id
+      && ['awaiting_run_terminal', 'run_active', 'unavailable'].includes(task.aionui_status?.reconciliation?.status)
+      && !(now - Date.parse(task.finished_at || '') > REMOTE_BUSY_MAX_MS));
+  }
+
   queueReason(task) {
     const lane = this._laneOf(task);
     const globalMax = Math.max(1, Number(this.cfg.execution?.maxConcurrent) || 4);
     const sameLane = [...this.running.values()].filter((active) => this._laneOf(active) === lane);
-    const blockedBy = sameLane.map((active) => active.id);
+    const remoteBusy = this._remoteBusyMika().filter((other) => this._laneOf(other) === lane);
+    const blockedBy = [...sameLane, ...remoteBusy].map((active) => active.id);
     let reason;
     if (blockedBy.length >= this._laneLimit(lane)) {
-      reason = 'same_lane_busy';
+      reason = sameLane.length ? 'same_lane_busy' : 'remote_run_still_active';
     } else if (this.running.size >= globalMax) {
       reason = 'global_limit';
     } else {
@@ -1246,7 +1266,7 @@ export class TaskManager extends EventEmitter {
     const globalMax = Math.max(1, Number(this.cfg.execution?.maxConcurrent) || 4);
     const runningPerLane = new Map();
     let runningTotal = this.running.size;
-    for (const active of this.running.values()) {
+    for (const active of [...this.running.values(), ...this._remoteBusyMika()]) {
       const lane = this._laneOf(active);
       runningPerLane.set(lane, (runningPerLane.get(lane) || 0) + 1);
     }
@@ -1993,6 +2013,8 @@ export class TaskManager extends EventEmitter {
       return await refresh;
     } finally {
       if (this.reconciliationInFlight.get(id) === refresh) this.reconciliationInFlight.delete(id);
+      // 远端 run 有了终态，这条 issue 的通道可能刚空出来：让排队的下一轮接上。
+      queueMicrotask(() => this._schedule());
     }
   }
 
