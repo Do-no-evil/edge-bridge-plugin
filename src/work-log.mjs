@@ -114,6 +114,28 @@ function fingerprint({ date, project, summary }) {
     .slice(0, 32);
 }
 
+function isBlank(value) {
+  return value === undefined || value === null || value === '';
+}
+
+/**
+ * 同一指纹再次提交时，算出要覆盖的字段。
+ *
+ * 只用非空的新值覆盖：`null`、空串、没传都保留旧值——否则一次不带链接的重推
+ * 会把原来的 url 冲掉。返回 null 表示没有任何实质变化，调用方按重复计数。
+ */
+function mergeCorrection(existing, entry) {
+  const patch = {};
+  for (const field of ['outcome', 'url', 'conversation']) {
+    const next = entry[field];
+    if (isBlank(next)) continue;
+    const prior = isBlank(existing[field]) ? null : existing[field];
+    if (next === prior) continue;
+    patch[field] = next;
+  }
+  return Object.keys(patch).length ? patch : null;
+}
+
 export class WorkLogService {
   constructor({
     cfg, ledgerPath = null, now = () => Date.now(), writeLedger = atomicWriteJson,
@@ -158,6 +180,8 @@ export class WorkLogService {
           source: 'chatgpt',
           fingerprint: row.fingerprint,
           recorded_at: typeof row.recorded_at === 'string' ? row.recorded_at : null,
+          // 可选字段：只有被修正过的条目才有。旧读取方忽略它，不影响现有结构。
+          ...(typeof row.updated_at === 'string' ? { updated_at: row.updated_at } : {}),
         }))
         .slice(-MAX_ENTRIES);
       const pushes = isRecord(raw.pushes) ? raw.pushes : {};
@@ -256,10 +280,21 @@ export class WorkLogService {
         const known = new Set(this.state.entries.map((row) => row.fingerprint));
         const timestamp = new Date(this.now()).toISOString();
         const added = [];
+        let updated = 0;
         let duplicates = 0;
         for (const entry of normalized) {
           const print = fingerprint(entry);
-          if (known.has(print)) { duplicates += 1; continue; }
+          if (known.has(print)) {
+            // 指纹相同 = 同一天、同项目、同 summary。同一件事只留一条，但如果结论/链接
+            // 变了要就地更新：否则 ChatGPT 改了结论再推，返回值只说「重复」，台账里
+            // 留着的仍是旧结论，日报读到的就是过时的内容——静默丢数据。
+            const existing = this.state.entries.find((row) => row.fingerprint === print);
+            const merged = mergeCorrection(existing, entry);
+            if (!merged) { duplicates += 1; continue; }
+            Object.assign(existing, merged, { updated_at: timestamp });
+            updated += 1;
+            continue;
+          }
           known.add(print);
           const row = {
             id: 'wrk_' + print,
@@ -276,16 +311,19 @@ export class WorkLogService {
         const prior = this.state.pushes[pushDate];
         this.state.pushes[pushDate] = {
           pushed_at: timestamp,
-          count: (Number.isSafeInteger(prior?.count) ? prior.count : 0) + added.length,
+          count: (Number.isSafeInteger(prior?.count) ? prior.count : 0) + added.length + updated,
         };
         if (!this._save()) return { ok: false, error: 'work_log_ledger_unavailable' };
         return {
           ok: true,
           push_date: pushDate,
           recorded: added.length,
+          updated,
           duplicates,
           total_today: this.state.entries.filter((row) => row.date === pushDate).length,
-          message: `已记录 ${added.length} 条` + (duplicates ? `（${duplicates} 条重复已忽略）` : ''),
+          message: `已记录 ${added.length} 条`
+            + (updated ? `，更新 ${updated} 条` : '')
+            + (duplicates ? `（${duplicates} 条重复已忽略）` : ''),
         };
       });
     } catch {

@@ -369,7 +369,9 @@ export const MCP_TOOLS = [
   {
     name: 'log_work',
     description:
-      '记录「只在 ChatGPT 对话里完成、没落成文档」的工作，供日报起草时汇总。只追加、不覆盖：同一件事重复推送会按内容指纹去重。' +
+      '记录「只在 ChatGPT 对话里完成、没落成文档」的工作，供日报起草时汇总。同一件事重复推送只落一条（按内容指纹去重）；' +
+      '同一天、同项目、同 summary 再次提交时，若结论/链接不同则覆盖更新，返回 updated。' +
+      '需要修正记录时直接重推同一条并带上新内容即可，不要改 summary 另起一条。' +
       'ChatGPT 的每日定时任务调一次、一次传当天的全部条目；今天确实没有成果就传空数组——这与「今天没推送」是两种状态，会被分别记录。' +
       '已经写成飞书文档并登记过交付物的不用重复记。链接只填真实存在的 URL，不校验能否打开，核验由起草方做。',
     inputSchema: {
@@ -402,7 +404,8 @@ export const MCP_TOOLS = [
   {
     name: 'list_work_log',
     description:
-      '只读查询 ChatGPT 推送的工作记录，可按日期区间（Asia/Shanghai）和业务主线过滤；同时返回每天的推送状态，用来判断某天是「推了但没成果」还是「根本没推送」。要求显式 Bridge 凭据。',
+      '只读查询 ChatGPT 推送的工作记录，可按日期区间（Asia/Shanghai）和业务主线过滤；同时返回每天的推送状态，用来判断某天是「推了但没成果」还是「根本没推送」。' +
+      '条目若被修正过会带 updated_at（ISO 时间），以更新后的内容为准。要求显式 Bridge 凭据。',
     inputSchema: {
       type: 'object',
       properties: {

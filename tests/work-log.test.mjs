@@ -64,8 +64,48 @@ test('re-pushing the same entries is idempotent', async () => {
   const again = await service.log({ entries });
   assert.equal(again.ok, true);
   assert.equal(again.recorded, 0);
+  assert.equal(again.updated, 0);
   assert.equal(again.duplicates, 1);
   assert.equal(service.list({}).count, 1);
+});
+
+test('re-pushing a changed outcome updates the entry in place instead of dropping it', async () => {
+  const { service } = tmpLog();
+  const base = { project: 'ISFAI', summary: '同一件事', outcome: '旧结论' };
+  const first = await service.log({ entries: [base] });
+  assert.equal(first.updated, 0);
+  const before = service.list({}).entries[0];
+
+  const corrected = await service.log({ entries: [{ ...base, outcome: '新结论' }] });
+  assert.equal(corrected.ok, true);
+  assert.equal(corrected.recorded, 0);
+  assert.equal(corrected.updated, 1);
+  assert.equal(corrected.duplicates, 0);
+
+  const after = service.list({}).entries;
+  assert.equal(after.length, 1, '同一指纹只留一条，修正不是新增');
+  assert.equal(after[0].id, before.id);
+  assert.equal(after[0].fingerprint, before.fingerprint);
+  assert.equal(after[0].recorded_at, before.recorded_at, '首次记录时间不动');
+  assert.equal(after[0].outcome, '新结论');
+  assert.match(after[0].updated_at, /^\d{4}-\d{2}-\d{2}T.*Z$/u);
+});
+
+test('a correction that omits the url keeps the previous link', async () => {
+  const { service } = tmpLog();
+  const base = { project: 'Bridge', summary: '带链接的事', url: 'https://example.com/keep' };
+  await service.log({ entries: [base] });
+  // 重推时 url 为空：不能把原来的链接冲掉。
+  const corrected = await service.log({ entries: [{ ...base, url: '', outcome: '补了结论' }] });
+  assert.equal(corrected.updated, 1);
+  const entry = service.list({}).entries[0];
+  assert.equal(entry.url, 'https://example.com/keep');
+  assert.equal(entry.outcome, '补了结论');
+
+  // 不带 url 字段的重推同理。
+  const withoutUrl = await service.log({ entries: [{ project: 'Bridge', summary: '带链接的事', outcome: '再改一次' }] });
+  assert.equal(withoutUrl.updated, 1);
+  assert.equal(service.list({}).entries[0].url, 'https://example.com/keep');
 });
 
 test('a second push the same day accumulates rather than overwrites', async () => {
