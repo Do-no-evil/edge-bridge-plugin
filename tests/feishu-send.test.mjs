@@ -206,3 +206,55 @@ test('an unsafe message id is refused before any CLI call', async () => {
   }
   assert.equal(ran, 0);
 });
+
+test('the private-chat push scan only counts today’s 【ChatGPT 今日成果】 messages', async () => {
+  const { readChatgptPushMessages } = await import('../src/feishu-send.mjs');
+  const calls = [];
+  const result = await readChatgptPushMessages({ chat_id: 'oc_selfchat', day: '2026-12-04' }, {
+    runCli: async (args) => {
+      calls.push(args);
+      return cliResult(JSON.stringify({
+        data: {
+          messages: [
+            { message_id: 'om_today_push', create_time: '2026-12-04 17:00', msg_type: 'post',
+              content: '【ChatGPT 今日成果】2026年12月4日\n\n一、本日工作内容\n…' },
+            { message_id: 'om_today_other', create_time: '2026-12-04 14:18', msg_type: 'post',
+              content: '2026年12月4日工作日报（截至当前）' },
+            { message_id: 'om_yesterday', create_time: '2026-12-03 17:00', msg_type: 'post',
+              content: '【ChatGPT 今日成果】2026年12月3日' },
+            { message_id: 'om_deleted', create_time: '2026-12-04 17:05', msg_type: 'post',
+              deleted: true, content: '【ChatGPT 今日成果】已撤回' },
+          ],
+        },
+      }));
+    },
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.count, 1);
+  assert.equal(result.pushed, true);
+  assert.deepEqual(result.message_ids, ['om_today_push']);
+  assert.equal(calls[0].includes('--chat-id'), true);
+  assert.equal(calls[0].includes('oc_selfchat'), true);
+});
+
+test('the push scan reports a failed read instead of claiming no push', async () => {
+  const { readChatgptPushMessages } = await import('../src/feishu-send.mjs');
+  const result = await readChatgptPushMessages({ chat_id: 'oc_selfchat', day: '2026-12-04' }, {
+    runCli: async () => cliResult('', { exitCode: 1, stderr: '403 permission denied' }),
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.pushed, undefined);
+  assert.equal(result.error, 'permission_denied');
+  assert.equal((await readChatgptPushMessages({ chat_id: 'bad', day: '2026-12-04' },
+    { runCli: async () => cliResult('{}') })).error, 'invalid_chat_id');
+});
+
+test('the chat id is resolved from a message id for the push scan', async () => {
+  const { resolveFeishuChatId } = await import('../src/feishu-send.mjs');
+  const result = await resolveFeishuChatId({ message_id: 'om_abcdef123456' }, {
+    runCli: async () => cliResult(JSON.stringify({
+      data: { messages: [{ message_id: 'om_abcdef123456', chat_id: 'oc_6da7de0c5d6487ea889bc2c37bc83cce' }] },
+    })),
+  });
+  assert.deepEqual(result, { ok: true, chat_id: 'oc_6da7de0c5d6487ea889bc2c37bc83cce' });
+});

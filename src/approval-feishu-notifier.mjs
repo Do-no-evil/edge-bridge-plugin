@@ -18,6 +18,7 @@ import {
 } from './aionui-confirmations.mjs';
 import { createPairedSessionStore } from '../scripts/aionui-pair.mjs';
 import { CardActionListener } from './approval-feishu-callback.mjs';
+import { normalizeReportCardActionEvent } from './report-card.mjs';
 import {
   CARD_DECISIONS,
   approvalEventIdFor,
@@ -135,6 +136,7 @@ export class ApprovalFeishuNotifier {
     listConfirmations = listPendingConfirmations,
     confirmRequest = confirmConversationRequest,
     permissionStore = null,
+    reportCards = null,
     runCli,
     cliPath = cfg?.approvalFeishuNotifications?.cliPath,
     setIntervalImpl = setInterval,
@@ -157,6 +159,8 @@ export class ApprovalFeishuNotifier {
     this.listConfirmations = listConfirmations;
     this.confirmRequest = confirmRequest;
     this.permissionStore = permissionStore;
+    // 日报可编辑卡片的处理方。为 null 时日报卡的回调一律被拒绝，审批卡不受影响。
+    this.reportCards = reportCards;
     this.runCli = runCli;
     this.cliPath = cliPath;
     this.setIntervalImpl = setIntervalImpl;
@@ -276,16 +280,40 @@ export class ApprovalFeishuNotifier {
 
   /** 回调 value 里只认这三种决定，其余一律拒绝。 */
   async _handleCardAction(event) {
+    event = normalizeReportCardActionEvent(event);
     if (this.closed || event?.action_tag !== 'button') return { ok: false, reason: 'ignored' };
     let value = event.action_value;
+    if (value == null && this.reportCards && event.form_value != null
+      && this.reportCards.findByMessageId?.(event.message_id)) {
+      return this.reportCards.handleAction(event);
+    }
     if (typeof value === 'string') {
-      try {
-        value = JSON.parse(value);
-      } catch {
-        return { ok: false, reason: 'invalid_value' };
+      if (value.trim() === '') {
+        // form 内的提交按钮不带 behaviors，回调的 action_value 是空串。
+        value = {};
+      } else {
+        try {
+          value = JSON.parse(value);
+        } catch {
+          return { ok: false, reason: 'invalid_value' };
+        }
       }
     }
-    if (!value || typeof value !== 'object' || !CARD_DECISIONS.includes(value.a)) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      return { ok: false, reason: 'invalid_value' };
+    }
+    // 日报卡与审批卡共用同一条 card.action.trigger 消费连接（同一 EventKey 只允许
+    // 一个 consumer）。分流看两处：显式 value.t，以及 form 提交（提交按钮按规范
+    // 不带 behaviors，回调里没有 action_value，只有 message_id + form_value）。
+    if (value.t === 'report') {
+      if (!this.reportCards) return { ok: false, reason: 'report_cards_unavailable' };
+      return this.reportCards.handleAction(event, value);
+    }
+    if (this.reportCards && event.form_value
+      && this.reportCards.findByMessageId?.(event.message_id)) {
+      return this.reportCards.handleAction(event);
+    }
+    if (!CARD_DECISIONS.includes(value.a)) {
       return { ok: false, reason: 'invalid_value' };
     }
     // 把飞书实际送来的关键字段原样留一份。现场出现过「用户说点的是『同意这一次』，

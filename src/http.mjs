@@ -142,6 +142,11 @@ export function createServer({ cfg, manager }) {
     if (!token) return false;
     return timingSafeEqual(token, cfg.auth.token);
   };
+  const hasExplicitCredential = (req, url) => {
+    if (cfg.auth.secretPath && url.pathname === secretMcpPath) return true;
+    const token = tokenFrom(req, url);
+    return Boolean(token && cfg.auth.token && timingSafeEqual(token, cfg.auth.token));
+  };
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host || '127.0.0.1'}`);
@@ -204,7 +209,13 @@ export function createServer({ cfg, manager }) {
           req.headers['mcp-session-id'] || (msg?.method === 'initialize' ? crypto.randomUUID() : undefined);
         observe(msg, req.headers['mcp-session-id']);
         const headers = sessionHeader ? { 'mcp-session-id': sessionHeader } : {};
-        const response = await handleRpc(msg, { cfg, manager });
+        const response = await handleRpc(msg, {
+          cfg,
+          manager,
+          // allowNoAuth is a compatibility option for ordinary MCP calls. Fixed
+          // scheduled routes additionally require a presented Bridge credential.
+          mcpCredentialed: hasExplicitCredential(req, url),
+        });
         if (response === null) {
           res.writeHead(202, headers);
           return res.end();
@@ -225,6 +236,75 @@ export function createServer({ cfg, manager }) {
             mcp_path: mcpPath,
             running_tasks: [...manager.running.keys()],
           });
+        }
+
+        // 报告卡片：本地 CLI（scripts/report-card.mjs）走这里，不直接写台账文件。
+        // 所有写操作都由 Bridge 这一个进程完成，跨进程并发丢记录的问题随之消失。
+        if (path === `${base}/api/report-cards`) {
+          const service = manager.reportCards;
+          if (!service) return sendJson(res, 503, { ok: false, error: 'report_cards_unavailable' });
+          if (req.method === 'GET') {
+            const payload = service.list({
+              date_from: url.searchParams.get('date_from') || undefined,
+              date_to: url.searchParams.get('date_to') || undefined,
+              state: url.searchParams.get('state') || undefined,
+              report_key: url.searchParams.get('report_key') || undefined,
+              ...(url.searchParams.get('limit') ? { limit: Number(url.searchParams.get('limit')) } : {}),
+            });
+            return sendJson(res, payload.ok ? 200 : 400, payload);
+          }
+          if (req.method === 'POST') {
+            const body = await readBody(req);
+            const payload = await service.send(body || {});
+            return sendJson(res, payload.ok ? 200 : 400, payload);
+          }
+          res.writeHead(405, { Allow: 'GET, POST' });
+          return res.end();
+        }
+
+        if (path === `${base}/api/report-workflow`) {
+          if (req.method !== 'GET') {
+            res.writeHead(405, { Allow: 'GET' });
+            return res.end();
+          }
+          const service = manager.reportWorkflow;
+          if (!service) return sendJson(res, 503, { ok: false, error: 'report_workflow_unavailable' });
+          const payload = await service.status();
+          return sendJson(res, 200, { ok: true, ...payload });
+        }
+
+        const reportCardGet = path.match(new RegExp(`^${base}/api/report-cards/([a-z0-9][a-z0-9-]{0,63})$`, 'u'));
+        if (reportCardGet) {
+          const service = manager.reportCards;
+          if (!service) return sendJson(res, 503, { ok: false, error: 'report_cards_unavailable' });
+          if (req.method !== 'GET') {
+            res.writeHead(405, { Allow: 'GET' });
+            return res.end();
+          }
+          const payload = service.get(reportCardGet[1]);
+          return sendJson(res, payload.ok ? 200 : 404, payload);
+        }
+
+        // 工作记录（ChatGPT 推送的条目）：CLI 与定时任务共用。
+        if (path === `${base}/api/work-log`) {
+          const service = manager.workLog;
+          if (!service) return sendJson(res, 503, { ok: false, error: 'work_log_unavailable' });
+          if (req.method === 'GET') {
+            const payload = service.list({
+              date_from: url.searchParams.get('date_from') || undefined,
+              date_to: url.searchParams.get('date_to') || undefined,
+              project: url.searchParams.get('project') || undefined,
+              ...(url.searchParams.get('limit') ? { limit: Number(url.searchParams.get('limit')) } : {}),
+            });
+            return sendJson(res, payload.ok ? 200 : 400, payload);
+          }
+          if (req.method === 'POST') {
+            const body = await readBody(req);
+            const payload = await service.log(body || {});
+            return sendJson(res, payload.ok ? 200 : 400, payload);
+          }
+          res.writeHead(405, { Allow: 'GET, POST' });
+          return res.end();
         }
 
         if (req.method === 'POST' && path === `${base}/api/tasks`) {

@@ -311,6 +311,110 @@ export const MCP_TOOLS = [
     },
   },
   {
+    name: 'send_report_card',
+    description:
+      '向固定的本人飞书账号发一张可编辑的日报/周报/月报卡片（Card 2.0 表单）。用户在卡片里原地多行修改并点「确认定稿」后，Bridge 把最终正文保存到本机台账并把同一张卡改写为可复制的定稿正文。' +
+      '不自动填写或提交飞书原生「汇报」，不创建云文档，不调用模型。发送是实际写操作，需要显式 Bridge 凭据。' +
+      '同一 report_key 重复发送会递增 generation，此前发出的卡片按钮随即失效。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        report_key: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 64,
+          pattern: '^[a-z0-9][a-z0-9-]{0,63}$',
+          description: '稳定业务键，例如 daily-2026-12-04；同名重发即换代。',
+        },
+        title: { type: 'string', minLength: 1, maxLength: 60, description: '卡片标题，例如「日报」。' },
+        period: { type: 'string', maxLength: 40, description: '可选的时间范围。daily-/weekly-/monthly- 加 ISO 日期的 report_key 会按 Asia/Shanghai 自动生成 period，并拒绝不匹配的值。' },
+        summary: { type: 'string', maxLength: 1000, description: '可选预填，第一栏。日报是「今日总结」；周报、月报是「本周期工作」。' },
+        plan: { type: 'string', maxLength: 1000, description: '可选预填，第二栏。日报是「明日计划」；周报、月报是「下周期计划」。' },
+        help: { type: 'string', maxLength: 1000, description: '可选预填，第三栏。日报是「需要协调与帮助」；周报、月报是「需要协调」。留空则不出现在定稿正文里。三栏的输入框上限都是飞书卡片的硬上限 1000 字。' },
+      },
+      required: ['report_key', 'title'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_report_card',
+    description:
+      '读取一张报告卡片的当前状态与正文。只读本机台账，不访问飞书；正文属于工作材料，要求显式 Bridge 凭据。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        report_key: { type: 'string', minLength: 1, maxLength: 64, pattern: '^[a-z0-9][a-z0-9-]{0,63}$' },
+      },
+      required: ['report_key'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'list_report_cards',
+    description:
+      '列出本机台账里的报告卡片，可按日期区间（Asia/Shanghai）和状态过滤。返回每张卡的 report_key、状态、final_text（仅定稿的有正文）和 url_identity（汇总去重用）。' +
+      '只读，不访问飞书；要求显式 Bridge 凭据。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        date_from: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: '起始日期（含），按 Asia/Shanghai 解析。' },
+        date_to: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: '结束日期（含），按 Asia/Shanghai 解析。' },
+        state: { type: 'string', enum: ['editing', 'finalized'], description: '只要这个状态；省略则全部。' },
+        report_key: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]{0,63}$', description: '只要这一张卡。' },
+        limit: { type: 'integer', minimum: 1, maximum: 1000, description: '最多返回多少条，默认 200。' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'log_work',
+    description:
+      '记录「只在 ChatGPT 对话里完成、没落成文档」的工作，供日报起草时汇总。只追加、不覆盖：同一件事重复推送会按内容指纹去重。' +
+      'ChatGPT 的每日定时任务调一次、一次传当天的全部条目；今天确实没有成果就传空数组——这与「今天没推送」是两种状态，会被分别记录。' +
+      '已经写成飞书文档并登记过交付物的不用重复记。链接只填真实存在的 URL，不校验能否打开，核验由起草方做。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        entries: {
+          type: 'array',
+          maxItems: 50,
+          description: '当天的工作条目；没有成果传 []。',
+          items: {
+            type: 'object',
+            properties: {
+              date: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: '日期（北京时间）；省略则取推送当天。' },
+              project: { type: 'string', minLength: 1, maxLength: 60, description: '业务主线，例如 ISFAI、HAW、Bridge。' },
+              summary: { type: 'string', minLength: 1, maxLength: 300, description: '做了什么，一句话。' },
+              outcome: { type: 'string', maxLength: 1000, description: '结论或产出，可选。' },
+              url: { type: 'string', maxLength: 4096, description: '相关链接，可选；没有就留空，不要编。' },
+              conversation: { type: 'string', maxLength: 200, description: '来自哪个对话，可选。' },
+            },
+            required: ['project', 'summary'],
+            additionalProperties: false,
+          },
+        },
+        push_date: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: '这次推送算哪一天（北京时间）；省略取当天。' },
+      },
+      required: ['entries'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'list_work_log',
+    description:
+      '只读查询 ChatGPT 推送的工作记录，可按日期区间（Asia/Shanghai）和业务主线过滤；同时返回每天的推送状态，用来判断某天是「推了但没成果」还是「根本没推送」。要求显式 Bridge 凭据。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        date_from: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+        date_to: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+        project: { type: 'string', minLength: 1, maxLength: 60 },
+        limit: { type: 'integer', minimum: 1, maximum: 1000, description: '最多返回多少条，默认 200。' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'feishu_send_self_draft',
     description:
       '仅在调用方显式调用时，通过本机 lark-cli 将报告 Markdown 发送到固定的当前用户飞书账号；固定以 bot 身份发送，不能指定其他收件人。' +
@@ -993,6 +1097,46 @@ export const MCP_TOOLS = [
     },
   },
   {
+    name: 'dispatch_fixed_task',
+    description:
+      '按本机持久路由注册表里的 task_key 派发一轮任务，不需要也不接受 ChatGPT 对话 ID、Agent、issue 或工作目录。' +
+      '调用必须给出注册表当前 generation 和调用方幂等键。Bridge 会核验本地授权、绑定代际、issue/工作区/项目及执行端 agent 身份；身份字段缺失或不匹配时拒绝派发。' +
+      '仅用于经本机配置授权的隐藏定时任务；注册表示例默认关闭，调用此工具不会创建或启用定时器。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task_key: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 64,
+          pattern: '^[a-z][a-z0-9-]{0,63}$',
+          description: '本机固定路由注册表中的 key，例如 report-daily。',
+        },
+        generation: {
+          type: 'integer',
+          minimum: 1,
+          description: '注册表登记的路由代际；旧代际会被拒绝。',
+        },
+        prompt: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 200000,
+          description: '本轮完整任务提示词。',
+        },
+        idempotency_key: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 100,
+          pattern: '^[A-Za-z0-9._:-]{1,100}$',
+          description: '调用方为同一业务周期提供的稳定幂等键；相同路由代际与 key 只提交一次。',
+        },
+        goal: { type: 'string', maxLength: 2000, description: '可选的一句话任务目的。' },
+      },
+      required: ['task_key', 'generation', 'prompt', 'idempotency_key'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'submit_task',
     description:
       '向 AionUi 管理的 Agent 会话提交一轮任务。通常不需要指定目标：Bridge 会按强度依次解析身份——显式传的 chatgpt_conversation_id > 父任务记录（parent_task_id）> 用户刚在哪条已绑定对话里亲手发过消息 > 浏览器扩展心跳推断——再派给该对话绑定的 Agent 与原生会话。' +
@@ -1633,6 +1777,50 @@ function withHint(payload) {
 }
 
 export async function callTool(name, args = {}, ctx) {
+  const startedAt = Date.now();
+  const result = await callToolInner(name, args, ctx);
+  logToolCall(name, result, startedAt);
+  return result;
+}
+
+/**
+ * MCP 工具调用的审计日志。
+ *
+ * 2026-12-04 排 RUIJIE-208 时，本地完全看不出 ChatGPT 有没有真的调用过 Bridge：
+ * 只能拿 tunnel 那边的时间戳和 Bridge 这边的动作两头对，还经常对不上。这里每个
+ * 工具调用固定输出一行 JSON：时间、工具名、ok、错误码、耗时。
+ *
+ * 不写参数、不写返回值、不写凭据：参数里可能有正文、token 或 open_id。
+ * 写 stdout 由 LaunchAgent 的 StandardOutPath 收走；日志失败不影响调用结果。
+ */
+export function logToolCall(name, result, startedAt, now = Date.now()) {
+  const payload = result?.structuredContent;
+  const toolName = typeof name === 'string' ? name : null;
+  const failed = result?.isError === true || (payload && payload.ok === false);
+  const rawError = typeof payload?.error === 'string' ? payload.error : '';
+  // `error` 有时是错误码（snake_case），有时是给人看的一整句中文。日志只要错误码：
+  // 一句话里可能夹着 issue 号、URL 甚至正文片段，直接落盘会把日志撑成第二种正文仓。
+  // 不是错误码的，统一记成 errResult / not_ok，原文仍按原样返回给调用方。
+  let errorCode = null;
+  if (failed) {
+    errorCode = /^[a-z][a-z0-9_]{0,63}$/u.test(rawError)
+      ? rawError
+      : (result?.isError === true ? 'tool_error' : 'not_ok');
+  }
+  const line = {
+    at: new Date(now).toISOString(),
+    log: 'mcp_tool_call',
+    tool: toolName,
+    ok: !failed,
+    error_code: errorCode,
+    duration_ms: Number.isFinite(startedAt) ? Math.max(0, now - startedAt) : null,
+  };
+  try {
+    process.stdout.write(`${JSON.stringify(line)}\n`);
+  } catch {}
+}
+
+async function callToolInner(name, args, ctx) {
   const { manager, cfg } = ctx;
   const agentLoop = ctx.agentLoop || manager?.agentLoop;
   const getPairedStatus = ctx.getPairedAionUiStatus || getPairedAionUiStatus;
@@ -1716,6 +1904,69 @@ export async function callTool(name, args = {}, ctx) {
       case 'feishu_docx_aion_edit_status': {
         const getStatus = ctx.feishuDocxAionEditApi?.status || getFeishuDocxAionEditStatus;
         const payload = await getStatus(args.task_id, { manager, waitSeconds: args.wait_seconds || 0 });
+        return textResult(payload, { isError: payload?.ok !== true });
+      }
+
+      case 'send_report_card': {
+        if (ctx.mcpCredentialed !== true) {
+          return textResult({
+            ok: false,
+            error: 'credential_required',
+            message: '发送日报卡片是实际写操作，要求显式 Bridge 凭据；未发送。',
+          }, { isError: true });
+        }
+        const service = ctx.reportCards || manager?.reportCards;
+        if (!service || typeof service.send !== 'function') {
+          return errResult('日报卡片服务不可用；未发送。');
+        }
+        const payload = await service.send(args);
+        return textResult(payload, { isError: payload?.ok !== true });
+      }
+
+      case 'get_report_card': {
+        if (ctx.mcpCredentialed !== true) {
+          return textResult({ ok: false, error: 'credential_required', message: '读取本机报告正文要求显式 Bridge 凭据。' }, { isError: true });
+        }
+        const service = ctx.reportCards || manager?.reportCards;
+        if (!service || typeof service.get !== 'function') {
+          return errResult('日报卡片服务不可用。');
+        }
+        const payload = service.get(args.report_key);
+        return textResult(payload, { isError: payload?.ok !== true });
+      }
+
+      case 'list_report_cards': {
+        if (ctx.mcpCredentialed !== true) {
+          return textResult({ ok: false, error: 'credential_required', message: '读取本机报告卡片清单要求显式 Bridge 凭据。' }, { isError: true });
+        }
+        const service = ctx.reportCards || manager?.reportCards;
+        if (!service || typeof service.list !== 'function') {
+          return errResult('日报卡片服务不可用。');
+        }
+        const payload = service.list(args);
+        return textResult(payload, { isError: payload?.ok !== true });
+      }
+
+      case 'log_work': {
+        // 定时任务要能直接推：这条是只追加的记账写入，不碰飞书、不碰模型，
+        // 因此不强制显式凭据（MCP 连接本身仍受 Bridge 鉴权保护）。
+        const service = ctx.workLog || manager?.workLog;
+        if (!service || typeof service.log !== 'function') {
+          return errResult('工作记录服务不可用。');
+        }
+        const payload = await service.log(args);
+        return textResult(payload, { isError: payload?.ok !== true });
+      }
+
+      case 'list_work_log': {
+        if (ctx.mcpCredentialed !== true) {
+          return textResult({ ok: false, error: 'credential_required', message: '读取工作记录要求显式 Bridge 凭据。' }, { isError: true });
+        }
+        const service = ctx.workLog || manager?.workLog;
+        if (!service || typeof service.list !== 'function') {
+          return errResult('工作记录服务不可用。');
+        }
+        const payload = service.list(args);
         return textResult(payload, { isError: payload?.ok !== true });
       }
 
@@ -2346,6 +2597,29 @@ export async function callTool(name, args = {}, ctx) {
           chatgpt_conversation_id: args.chatgpt_conversation_id,
           resolve: args.resolve === true,
         }));
+      }
+
+      case 'dispatch_fixed_task': {
+        if (ctx.mcpCredentialed !== true) {
+          return textResult({
+            ok: false,
+            code: 'task_route_unauthorized',
+            error: '固定定时路由派发要求显式 Bridge 凭据；未派发。',
+          }, { isError: true });
+        }
+        const registry = ctx.taskRouteRegistry || manager?.taskRouteRegistry;
+        if (!registry || typeof registry.dispatch !== 'function') {
+          return errResult('固定任务路由注册表不可用；未派发。');
+        }
+        try {
+          return textResult(await registry.dispatch(args));
+        } catch (error) {
+          return textResult({
+            ok: false,
+            code: error?.code || 'task_route_dispatch_failed',
+            error: error?.message || '固定任务路由派发失败；未确认任务已创建。',
+          }, { isError: true });
+        }
       }
 
       case 'submit_task': {

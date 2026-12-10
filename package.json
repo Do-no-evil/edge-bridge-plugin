@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "ChatGPT 网页版 ↔ AionUi/Codex 的轻量任务中转桥（本地 MCP/HTTP，无第三方依赖）",
+  "description": "ChatGPT 网页版 ↔ AionUi/Codex 的轻量本地 MCP/HTTP 中转桥",
   "bin": {
     "bridge": "./bridge.mjs"
   },
@@ -18,5 +18,8 @@
   },
   "engines": {
     "node": ">=20"
+  },
+  "dependencies": {
+    "proper-lockfile": "^4.1.2"
   }
 }

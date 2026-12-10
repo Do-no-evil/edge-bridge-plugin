@@ -38,6 +38,7 @@ import {
 } from './aionui-permission-mode.mjs';
 import { createPairedSessionStore } from '../scripts/aionui-pair.mjs';
 import { FileTransferStore, describeInputFiles } from './file-transfer.mjs';
+import { verifyMikaIssueAssignment, verifyMikaRunIdentity } from './task-routes.mjs';
 
 export const TERMINAL = new Set([
   'completed',
@@ -777,6 +778,28 @@ export class TaskManager extends EventEmitter {
       if (!requestedWorkspace) workspace = path.resolve(route.workspace);
     }
 
+    // Fixed task routes are injected only by the persistent task-route adapter. They are
+    // never accepted from submit_task/REST request fields. Their pinned execution identity
+    // is rechecked immediately before the Multica comment is posted and against the run
+    // response before its result can be accepted.
+    const fixedTaskRoute = opts._fixed_task_route == null ? null : opts._fixed_task_route;
+    if (fixedTaskRoute !== null) {
+      if (!fixedTaskRoute || typeof fixedTaskRoute !== 'object' || Array.isArray(fixedTaskRoute)
+        || !mikaTarget
+        || !/^[a-z][a-z0-9-]{0,63}$/u.test(fixedTaskRoute.task_key || '')
+        || !Number.isSafeInteger(fixedTaskRoute.generation) || fixedTaskRoute.generation < 1
+        || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(fixedTaskRoute.expected_agent_id || '')
+        || typeof fixedTaskRoute.expected_runtime_id !== 'string'
+        || !/^[A-Za-z0-9_-]{4,128}$/u.test(fixedTaskRoute.expected_runtime_id)
+        || typeof fixedTaskRoute.expected_agent_name !== 'string'
+        || fixedTaskRoute.expected_agent_name.toLowerCase() !== 'mika'
+        || fixedTaskRoute.expected_workspace_id !== route.multica_workspace_id
+        || fixedTaskRoute.expected_project_id !== route.multica_project_id
+        || route.issue_id !== conversationId) {
+        throw new BadRequest('固定 Mika 路由身份字段缺失或与当前绑定不一致；拒绝派发。');
+      }
+    }
+
     let st;
     try {
       st = fs.statSync(workspace);
@@ -904,6 +927,22 @@ export class TaskManager extends EventEmitter {
         multica_issue_identifier: route.issue_identifier || null,
         multica_run_id: null,
         multica_comment_id: null,
+      } : {}),
+      ...(fixedTaskRoute ? {
+        fixed_task_route: {
+          task_key: fixedTaskRoute.task_key,
+          generation: fixedTaskRoute.generation,
+          binding_id: route.binding_id,
+          binding_revision: route.binding_revision,
+          expected_agent_id: fixedTaskRoute.expected_agent_id.toLowerCase(),
+          expected_runtime_id: fixedTaskRoute.expected_runtime_id,
+          verification_state: 'pending',
+        },
+        multica_expected_agent_id: fixedTaskRoute.expected_agent_id.toLowerCase(),
+        multica_expected_runtime_id: fixedTaskRoute.expected_runtime_id,
+        multica_expected_agent_name: 'Mika',
+        multica_expected_workspace_id: fixedTaskRoute.expected_workspace_id,
+        multica_expected_project_id: fixedTaskRoute.expected_project_id,
       } : {}),
       // 派发目标是怎么确定的：来源对话、绑定 id/版本、Agent 与原生会话。
       // 回传消息与审计都靠它回答「这次任务进的是哪个 Agent 的哪个会话」。
@@ -1531,6 +1570,83 @@ export class TaskManager extends EventEmitter {
     return this.multica;
   }
 
+  async _verifyFixedMikaExecutionTarget(task) {
+    if (!task?.multica_expected_agent_id) return true;
+    const route = {
+      agent: {
+        id: task.multica_expected_agent_id,
+        runtime_id: task.multica_expected_runtime_id,
+        name: task.multica_expected_agent_name || 'Mika',
+      },
+      target: {
+        issue_id: task.multica_issue_id || task.conversation_id,
+        workspace_id: task.multica_expected_workspace_id,
+        project_id: task.multica_expected_project_id,
+      },
+    };
+    try {
+      if (typeof this.taskRouteRegistry?.assertTaskCurrent !== 'function') {
+        const error = new Error('固定路由注册表不可用');
+        error.code = 'task_route_adapter_unavailable';
+        throw error;
+      }
+      await this.taskRouteRegistry.assertTaskCurrent(task.fixed_task_route);
+      const proof = await verifyMikaIssueAssignment({
+        client: this._multicaFor(task),
+        route,
+      });
+      await this.taskRouteRegistry.assertTaskCurrent(task.fixed_task_route);
+      task.multica_pre_dispatch_identity = proof;
+      task.fixed_task_route = {
+        ...(task.fixed_task_route || {}),
+        verification_state: 'issue_and_agent_verified',
+      };
+      this.store.save(task);
+      return true;
+    } catch (error) {
+      const reason = error?.code || 'execution_identity_unavailable';
+      task.fixed_task_route = {
+        ...(task.fixed_task_route || {}),
+        verification_state: 'pre_dispatch_rejected',
+        rejection_code: reason,
+      };
+      this.store.save(task);
+      this._finishPairedNativeFailure(task, {
+        error: `固定 Mika 路由执行端身份核验失败 (${reason})；未发送。`,
+        code: `FIXED_ROUTE_${String(reason).toUpperCase()}`,
+        state: 'identity_unverified',
+      });
+      return false;
+    }
+  }
+
+  _rejectFixedMikaRunIdentity(task, run, reason) {
+    const actualAgentId = typeof run?.agent_id === 'string' ? run.agent_id : null;
+    const actualRuntimeId = typeof run?.runtime_id === 'string' ? run.runtime_id : null;
+    task.fixed_task_route = {
+      ...(task.fixed_task_route || {}),
+      verification_state: 'run_identity_rejected',
+      rejection_code: reason,
+    };
+    task.multica_execution_identity = {
+      verified: false,
+      issue_id: task.multica_issue_id || task.conversation_id,
+      expected_agent_id: task.multica_expected_agent_id,
+      reported_agent_id: actualAgentId,
+      expected_runtime_id: task.multica_expected_runtime_id || null,
+      reported_runtime_id: actualRuntimeId,
+      run_id: typeof run?.id === 'string' ? run.id : null,
+      source: 'multica_run_response',
+      observed_at: nowIso(),
+    };
+    this.store.save(task);
+    this._finishPairedNativeFailure(task, {
+      error: `Multica run 未能证明由固定路由登记的 Mika agent 执行 (${reason})；结果已拒绝。`,
+      code: reason,
+      state: 'identity_unverified',
+    });
+  }
+
   /**
    * mika 目标的执行：把这一轮写成一条 issue 评论，然后轮询那条 issue 上的 run。
    *
@@ -1617,6 +1733,7 @@ export class TaskManager extends EventEmitter {
 
     // 第一步：把这一轮写进 issue。已经有评论就不再发（见方法头的幂等说明）。
     if (!task.multica_comment_id) {
+      if (!await this._verifyFixedMikaExecutionTarget(task)) return;
       const promptFile = this._writeMikaPromptFile(task, prompt);
       let posted;
       try {
@@ -1715,6 +1832,20 @@ export class TaskManager extends EventEmitter {
       }
       const status = String(run.status || '').toLowerCase();
       const active = MIKA_ACTIVE_RUN_STATES.has(status);
+      if (task.multica_expected_agent_id) {
+        let reason = 'EXECUTION_IDENTITY_UNVERIFIED';
+        try {
+          verifyMikaRunIdentity({
+            expectedAgentId: task.multica_expected_agent_id,
+            expectedRuntimeId: task.multica_expected_runtime_id,
+            run,
+          });
+        } catch (error) {
+          reason = String(error?.code || reason).toUpperCase();
+          this._rejectFixedMikaRunIdentity(task, run, reason);
+          return;
+        }
+      }
       task.aionui_status = {
         ...(task.aionui_status || {}),
         state: active ? 'running' : status || 'unknown',
@@ -1742,6 +1873,41 @@ export class TaskManager extends EventEmitter {
       }
 
       // 终态：把 run 的结果读成这一轮的摘要。
+      if (task.multica_expected_agent_id) {
+        let runProof;
+        try {
+          runProof = verifyMikaRunIdentity({
+            expectedAgentId: task.multica_expected_agent_id,
+            expectedRuntimeId: task.multica_expected_runtime_id,
+            run,
+          });
+        } catch (error) {
+          this._rejectFixedMikaRunIdentity(
+            task,
+            run,
+            String(error?.code || 'execution_identity_unverified').toUpperCase(),
+          );
+          return;
+        }
+        task.fixed_task_route = {
+          ...(task.fixed_task_route || {}),
+          verification_state: 'run_identity_verified',
+        };
+        task.multica_execution_identity = {
+          verified: true,
+          issue_id: task.multica_issue_id || task.conversation_id,
+          expected_agent_id: task.multica_expected_agent_id,
+          reported_agent_id: runProof.agent_id,
+          expected_runtime_id: task.multica_expected_runtime_id,
+          reported_runtime_id: runProof.runtime_id,
+          workspace_id: task.multica_expected_workspace_id,
+          project_id: task.multica_expected_project_id,
+          run_id: runProof.run_id,
+          source: 'multica_run_response',
+          verified_at: nowIso(),
+        };
+        this.store.save(task);
+      }
       await this._finalizeMikaRun(task, run);
       return;
     }
@@ -4159,6 +4325,20 @@ export class TaskManager extends EventEmitter {
         multica_run_id: task.multica_run_id || null,
         multica_workspace_id: task.multica_workspace_id || null,
         multica_project_id: task.multica_project_id || null,
+      } : {}),
+      ...(task.fixed_task_route ? {
+        fixed_task_route: {
+          task_key: task.fixed_task_route.task_key,
+          generation: task.fixed_task_route.generation,
+          binding_id: task.fixed_task_route.binding_id || null,
+          binding_revision: task.fixed_task_route.binding_revision ?? null,
+          expected_agent_id: task.fixed_task_route.expected_agent_id || null,
+          expected_runtime_id: task.fixed_task_route.expected_runtime_id || null,
+          verification_state: task.fixed_task_route.verification_state || 'pending',
+          rejection_code: task.fixed_task_route.rejection_code || null,
+        },
+        multica_pre_dispatch_identity: task.multica_pre_dispatch_identity || null,
+        multica_execution_identity: task.multica_execution_identity || null,
       } : {}),
       workspace: task.workspace,
       thread_id: task.thread_id,

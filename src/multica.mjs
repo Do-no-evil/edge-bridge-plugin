@@ -493,6 +493,9 @@ export function createMulticaClient({
       .map((item) => ({
         id: item.id,
         name: typeof item.name === 'string' ? item.name : null,
+        // Keep the public JSON field visible to the fixed-route verifier. The capability
+        // flag remains false until the deployed CLI contract is version-pinned and tested.
+        runtime_id: typeof item.runtime_id === 'string' ? item.runtime_id : null,
         archived: Boolean(item.archived_at || item.archived),
       }));
   }
@@ -514,6 +517,13 @@ export function createMulticaClient({
     // 只要 profile 在就能用：工作区由调用方按绑定指定，或者自动发现。
     configured: Boolean(profile),
     hasWorkspace: Boolean(workspaceId),
+    // 原始 JSON 保留 issue/run 字段，但部署版 CLI 尚未有经过版本锁定的 identity
+    // 输出合同。本机固定路由还要求 agent/runtime 双 pin；缺合同就维持 fail closed。
+    verificationCapabilities: {
+      issueAssigneeId: false,
+      runAgentId: false,
+      agentRuntimeId: false,
+    },
     profile,
     workspaceId,
     cliPath,

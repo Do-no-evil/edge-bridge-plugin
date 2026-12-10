@@ -188,3 +188,126 @@ test('REST submission ignores permission_preset so the preset stays a local user
   // 调用方留了一条绕过用户选择的写入路径——MCP 的 submit_task 从不暴露它。
   assert.equal(submitted.at(-1).permission_preset, undefined);
 });
+
+test('the report-card REST endpoints let a local CLI send, list and read cards', async (t) => {
+  const { ReportCardService } = await import('../src/report-card.mjs');
+  const { WorkLogService } = await import('../src/work-log.mjs');
+  const cfg = {
+    host: '127.0.0.1',
+    port: 0,
+    basePath: '',
+    auth: { allowNoAuth: false, token: 'test-token-000000000000', secretPath: 'secret-path' },
+    mcp: { path: '/mcp' },
+    dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'http-report-card-')),
+    defaultWorkspace: os.tmpdir(),
+    allowedWorkspaceRoots: [os.tmpdir()],
+  };
+  t.after(() => fs.rmSync(cfg.dataDir, { recursive: true, force: true }));
+  const sent = [];
+  const manager = {
+    running: new Map(),
+    reportCards: new ReportCardService({
+      cfg,
+      selfChatId: null,
+      workLog: new WorkLogService({ cfg, now: () => Date.parse('2026-12-04T10:00:00.000Z') }),
+      sendCard: async () => {
+        sent.push(Date.now());
+        return { ok: true, message_id: `om_cli_${sent.length}` };
+      },
+      patchCard: async () => ({ ok: true }),
+      probeCard: async () => ({ ok: true, delivered: false }),
+      now: () => Date.parse('2026-12-04T10:00:00.000Z'),
+    }),
+  };
+  const { server } = createServer({ cfg, manager });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const headers = { authorization: 'Bearer test-token-000000000000', 'content-type': 'application/json' };
+
+  const posted = await fetch(`${baseUrl}/api/report-cards`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ report_key: 'daily-2026-12-04', title: '日报', summary: 'CLI 发来的草稿' }),
+  });
+  assert.equal(posted.status, 200);
+  const created = await posted.json();
+  assert.equal(created.ok, true);
+  assert.equal(created.generation, 1);
+
+  const listed = await (await fetch(
+    `${baseUrl}/api/report-cards?date_from=2026-12-04&date_to=2026-12-04&state=editing`, { headers },
+  )).json();
+  assert.equal(listed.count, 1);
+  assert.equal(listed.cards[0].report_key, 'daily-2026-12-04');
+  assert.equal(listed.cards[0].url_identity, 'feishu-message:om_cli_1');
+
+  const one = await (await fetch(`${baseUrl}/api/report-cards/daily-2026-12-04`, { headers })).json();
+  assert.equal(one.ok, true);
+  assert.equal(one.fields.summary, 'CLI 发来的草稿');
+  assert.equal(one.state, 'editing');
+
+  const missing = await fetch(`${baseUrl}/api/report-cards/daily-2026-01-01`, { headers });
+  assert.equal(missing.status, 404);
+
+  // 无 token 一律 401：本地 CLI 也得带凭据。
+  const denied = await fetch(`${baseUrl}/api/report-cards`);
+  assert.equal(denied.status, 401);
+});
+
+test('the work-log REST endpoints accept a batch write and read it back', async (t) => {
+  const { ReportCardService } = await import('../src/report-card.mjs');
+  const { WorkLogService } = await import('../src/work-log.mjs');
+  const cfg = {
+    host: '127.0.0.1',
+    port: 0,
+    basePath: '',
+    auth: { allowNoAuth: false, token: 'test-token-000000000000', secretPath: 'secret-path' },
+    mcp: { path: '/mcp' },
+    dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'http-work-log-')),
+    defaultWorkspace: os.tmpdir(),
+    allowedWorkspaceRoots: [os.tmpdir()],
+  };
+  t.after(() => fs.rmSync(cfg.dataDir, { recursive: true, force: true }));
+  const manager = {
+    running: new Map(),
+    reportCards: new ReportCardService({
+      cfg,
+      sendCard: async () => ({ ok: true, message_id: 'om_unused' }),
+      patchCard: async () => ({ ok: true }),
+      probeCard: async () => ({ ok: true, delivered: false }),
+    }),
+    workLog: new WorkLogService({ cfg, now: () => Date.parse('2026-12-04T10:00:00.000Z') }),
+  };
+  const { server } = createServer({ cfg, manager });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const headers = { authorization: 'Bearer test-token-000000000000', 'content-type': 'application/json' };
+
+  const posted = await fetch(`${baseUrl}/api/work-log`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ entries: [
+      { project: 'ISFAI', summary: '第一条' },
+      { project: 'Bridge', summary: '第二条' },
+    ] }),
+  });
+  assert.equal(posted.status, 200);
+  assert.equal((await posted.json()).recorded, 2);
+
+  const listed = await (await fetch(`${baseUrl}/api/work-log?date_from=2026-12-04`, { headers })).json();
+  assert.equal(listed.count, 2);
+  assert.equal(listed.pushes['2026-12-04'].count, 2);
+
+  const invalid = await fetch(`${baseUrl}/api/work-log`, {
+    method: 'POST', headers, body: JSON.stringify({ entries: 'nope' }),
+  });
+  assert.equal(invalid.status, 400);
+});

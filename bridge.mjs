@@ -13,6 +13,12 @@ import { ApprovalFeishuNotifier } from './src/approval-feishu-notifier.mjs';
 import { CollaborationWatchdog } from './src/collaboration-watchdog.mjs';
 import { createBrowserReturnPairingCode, createBrowserReturnServer } from './src/browser-return.mjs';
 import { MikaInbox } from './src/mika-inbox.mjs';
+import { ReportCardService } from './src/report-card.mjs';
+import { ReportFactsIndex } from './src/report-facts.mjs';
+import { ReportWorkflowScheduler } from './src/report-workflow.mjs';
+import { readChatgptPushMessages, resolveFeishuChatId } from './src/feishu-send.mjs';
+import { WorkLogService } from './src/work-log.mjs';
+import { createBridgeTaskRouteAdapters, FixedTaskRouteRegistry } from './src/task-routes.mjs';
 import {
   grantConversationScope,
   grantWorkspaceRoot,
@@ -308,12 +314,47 @@ async function main() {
       const dispatcher = cfg.agentLoop.autoContinueEnabled || cfg.agentLoop.chatgptReviewAutoContinue
         ? new BridgeWorkerDispatcherAdapter({ cfg, manager }) : null;
       manager.agentLoop = new AgentLoop({ cfg, manager, reviewer, dispatcher });
-      manager.approvalFeishuNotifier = new ApprovalFeishuNotifier({ cfg, manager });
+      // 日报/周报/月报的可编辑卡片：卡片发送与「确认定稿」后的正文保存都在本机，
+      // 不写飞书「汇报」、不建云文档。回调复用审批通知那条唯一的
+      // card.action.trigger 消费连接（同一 EventKey 只允许一个 consumer）。
+      // ChatGPT 每天定时推一次的工作记录（只在对话里完成的调研、讨论、决策）。
+      // 只追加，供日报起草时和交付物台账、任务记录一起作为候选来源。
+      manager.workLog = new WorkLogService({ cfg });
+      manager.reportCards = new ReportCardService({
+        cfg,
+        workLog: manager.workLog,
+        selfChatId: cfg.reportCards?.selfChatId || null,
+        // 「今天有没有收到 ChatGPT 推送」不能只看 log_work：它 17:00 推的其实是
+        // 私聊里一条「【ChatGPT 今日成果】」消息，只读只扫这条会话。
+        scanPushes: readChatgptPushMessages,
+        resolveChatId: resolveFeishuChatId,
+      });
+      manager.approvalFeishuNotifier = new ApprovalFeishuNotifier({
+        cfg, manager, reportCards: manager.reportCards,
+      });
       manager.approvalFeishuNotifier.start();
       const { server, mcpPath } = createServer({ cfg, manager });
       const browserReturn = createBrowserReturnServer({ cfg, manager });
       // Agent Loop 登记审查后要能把已入队的回传改写成审查版正文，走的就是这个引用。
       manager.browserReturn = browserReturn.broker;
+      // 固定 task_key 路由只在显式登记、授权且身份可核验时工作。注册表缺省为空；
+      // 这里仅提供 MCP 派发入口，不创建或启动任何定时器。
+      manager.taskRouteRegistry = new FixedTaskRouteRegistry({
+        cfg,
+        adapters: createBridgeTaskRouteAdapters({ broker: browserReturn.broker, manager }),
+      });
+      manager.reportFacts = new ReportFactsIndex({
+        ledgerPath: path.join(cfg.dataDir, 'report-facts.json'),
+      });
+      manager.reportWorkflow = new ReportWorkflowScheduler({
+        cfg,
+        manager,
+        registry: manager.taskRouteRegistry,
+        facts: manager.reportFacts,
+        cards: manager.reportCards,
+      });
+      if (manager.reportWorkflow.start()) console.log('[bridge] independent Mika report scheduler enabled');
+      else console.log('[bridge] independent Mika report scheduler disabled');
       // 协同停摆提醒要读绑定台账（判断「登记之后绑定有没有换代」），所以必须
       // 排在 browserReturn 之后。默认关闭：开关在 collaborationStallNotifications。
       manager.collaborationWatchdog = new CollaborationWatchdog({ cfg, manager });
@@ -344,6 +385,7 @@ async function main() {
         console.log(`\n[bridge] ${sig} received, shutting down...`);
         manager.agentLoop?.close();
         manager.approvalFeishuNotifier?.close();
+        manager.reportWorkflow?.close();
         manager.collaborationWatchdog?.close();
         manager.mikaInbox?.close();
         manager.closeLateCompletionWatch?.();

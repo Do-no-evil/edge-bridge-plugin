@@ -1,6 +1,6 @@
 # ChatGPT 网页版 ↔ AionUi Agent 任务中转桥
 
-一个**无第三方依赖**的本地桥接工具：ChatGPT 负责研究与复核，本机 AionUi Agent 负责执行，双方通过
+一个本地桥接工具：ChatGPT 负责研究与复核，本机 AionUi Agent 负责执行，双方通过
 「任务 / 结果 / 人工输入」通信，不共享聊天上下文，也不重新实现 Agent。
 
 ```
@@ -482,6 +482,23 @@ DELIVERABLE_JSON: {"title":"锐捷交换机行业研究周报","title_verified":
 
 要把一个远端 Multica agent 绑定为目标，`multica.workspaceId` 填它所在的工作区，`multica.targetDefaults.assigneeId` 填它的 agent ID，`multica.profile` 用一个能登录该服务器、且是该工作区成员的 CLI profile。
 
+### 6.10 隐藏定时任务的固定路由
+
+`dispatch_fixed_task` 按本机 `task_key` 路由，不读取调用方的 ChatGPT 会话上下文，也不接受调用方传入的 Agent、issue 或工作目录。持久注册表位于 `<dataDir>/task-routes.json`；结构样例在 [`docs/task-routes.sample.json`](docs/task-routes.sample.json)，其中日报、周报、月报均为 `enabled:false`、`authorized:false`，占位值不可用于生产。
+
+每条登记固定 `generation`、Mika `agent.id/runtime_id`、Bridge `binding.id/revision`、Multica `issue_id/workspace_id/project_id` 和授权工作目录。每次调用带当前 `generation` 与稳定的 `idempotency_key`。Bridge 在提交前复核本地授权标记、当前绑定代际、issue/工作区/项目和 agent/runtime；随后在每条 Mika run 观察中核对执行端返回的 `agent_id/runtime_id`。任一身份字段缺失或不一致就拒绝派发或拒绝接受结果。已有 Mika 绑定里的 `agent_id:null` 不作为执行者身份凭据。
+
+当前 Multica 部署版 CLI 的 JSON 身份字段合同未锁定到可验证版本。适配器保留 `agent list` 的 `runtime_id`，但 `issueAssigneeId/runAgentId/agentRuntimeId` 能力标记仍关闭，真实固定路由在派发前 fail closed。后续本机 pinning 需在指定 Mac 上经受支持的只读身份来源核实 `agent_id + runtime_id`，再由本机管理员在预检里同时确认 issue 归属、工作区/项目、Bridge binding revision 与路由 generation；这组确认值只写入关闭状态的 task route，不从旧 `identity.agent_id:null` 推断身份。每次派发仍须返回相同的 agent/runtime 对，任一项缺失即拒绝。通过 mock adapter 的测试覆盖注册表、代际、授权、绑定漂移和幂等路径；测试不会调用 Multica、发卡片或写飞书。固定路由只增加 MCP 入口，不创建或启用定时器，也不改动现有 ChatGPT 日报或 HAW 定时任务、绑定。
+
+日报、周报、月报的后续产品流程采用正式飞书机器人可编辑卡片：用户在卡片里修改正文并点“确认定稿”，Bridge 保留便于复制的最终正文，由用户手动粘贴飞书原生“汇报”。不自动填写或提交“汇报”，不创建云文档审阅载体。
+
+卡片实现见 `src/report-card.mjs`，MCP 入口为 `send_report_card` / `get_report_card` / `list_report_cards`：
+
+- 卡片是三栏 `multiline_text` 表单（工作内容 / 下一周期计划 / 可选需要协调），点「确认定稿」经 `card.action.trigger` 回传具名 `form_value`；Bridge 保存正文后按 `message_id` 原位改写同一张卡，保留可复制终稿。
+- `<dataDir>/report-cards.json` 以 0600 写入卡片 ID、消息 ID、generation、revision、有效期、操作者与回调事件审计；不存回调 token 或凭据。回调按操作者、已登记消息、event id、有效期和 revision 校验后再解析输入；重复、并发、旧版表单及超长字段拒绝或幂等返回。
+- 送卡结果未知时持久化为 `uncertain` 并阻止重发；明确失败才回滚预留。最终文本留在卡片和本机台账，不自动填报；读取正文与列表也要求显式 Bridge 凭据。
+- 回调复用审批通知唯一的 `card.action.trigger` 消费连接（同一 EventKey 只允许一个 consumer），按 `value.t === 'report'` 分流，审批卡继续走同一个 listener 的原逻辑。
+
 ## 7. 接口说明
 
 ### 7.1 MCP 工具（ChatGPT 连接器使用）
@@ -500,6 +517,9 @@ DELIVERABLE_JSON: {"title":"锐捷交换机行业研究周报","title_verified":
 | `list_agents` | 当前 AionUi Agent 注册清单、名称、类型、状态、安装情况和实际可用性 |
 | `aionui_permission_diagnostics` | 只读报告 Bridge 能否观察权限模式；有效 AionUi 权限未被 Bridge 读取时返回 `not_observed`，不触碰权限设置 |
 | `aionui_project_session_bind` | 用户明确确认后，把已存在的原生 Codex `conversation_id` 绑定到 `project_key`；只验证并写本地映射，不发消息或调用模型 |
+| `dispatch_fixed_task` | 隐藏定时任务入口：按已授权 `task_key` 和 `generation` 派发；不接受对话 ID/Agent/issue 参数，路由身份不足时 fail closed |
+| `send_report_card` | 发一张可编辑日报/周报/月报卡片（Card 2.0 表单，三栏多行输入）；用户在飞书里改完点「确认定稿」后保存正文并原地改写为可复制的定稿正文。不写「汇报」、不建云文档；要求显式凭据 |
+| `get_report_card` / `list_report_cards` | 只读查询本机日报卡片台账的状态、正文与定稿时间；不访问飞书 |
 | `submit_task` | 提交任务：`prompt`（必填）、`backend`（默认 `aionui`）、`agent`（精确使用 `list_agents` 返回值）、`project_key`（可选；AionUi 同项目、工作目录和 Agent 自动复用）、`deliverable_project`（可选；只为交付物索引分组，不用于会话复用，适用于 `codex_cli`）、`conversation_id`（显式续接并绑定项目会话）、`workspace`、`thread_id`（备用 CLI）、`round`、`idempotency_key`、`timeout_seconds`、`wait_seconds`（≤15） |
 | `wait_task` | 短轮询等待：`task_id`、`timeout_seconds`（≤15；未到终态返回 `next_action`，需再次调用） |
 | `get_task` | 查询状态、摘要、产物清单、问题（不阻塞） |

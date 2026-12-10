@@ -407,3 +407,234 @@ export async function updateFeishuCard(input = {}, {
 }
 
 
+
+/**
+ * 核对一张「送达结果不明」的卡片到底发出去了没有。
+ *
+ * 背景：发卡时 lark-cli 超时，Bridge 只能把台账记成 `uncertain`——消息可能已经
+ * 落到飞书，也可能没落。旧行为是「13 天到期前一律不许重发」，一次超时就等于把这个
+ * report_key 锁死。这里提供两条只读核对路径：
+ *
+ *   1. 台账里有 `message_id`：直接按 ID 取消息详情，取到就是已送达。
+ *   2. 没有 ID：翻这个 p2p 会话最近的消息，找标题和周期都对得上的那张卡。
+ *      卡片只有本 bot 能往这个会话发，标题+周期足以认领同一个 report_key。
+ *
+ * 都核对不到就返回 `delivered: false` —— 由调用方决定重发，并在台账里记一次。
+ */
+export async function probeFeishuCardDelivery(input = {}, {
+  runCli = executeLarkCli,
+  cliPath = DEFAULT_LARK_CLI_PATH,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+} = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)
+    || Object.keys(input).some((key) => !['message_id', 'title', 'period', 'chat_id', 'sent_after'].includes(key))) {
+    return { ok: false, error: 'invalid_input' };
+  }
+  const { message_id: messageId, title, period, chat_id: chatId, sent_after: sentAfter } = input;
+  if (!validTimeout(timeoutMs)) return { ok: false, error: 'invalid_timeout' };
+  const run = async (args, limit = 8_000) => {
+    try {
+      const result = await runCli(args, { cliPath, timeoutMs: Math.min(timeoutMs, limit), maxOutputChars: MAX_OUTPUT_CHARS });
+      if (result?.timedOut || result?.spawnErrorCode || result?.exitCode !== 0) {
+        return { ok: false, error: classifyFailure(result) };
+      }
+      return { ok: true, json: parseCliJson(result.stdout) };
+    } catch (error) {
+      return { ok: false, error: classifyFailure({
+        timedOut: error?.code === 'ETIMEDOUT' || error?.code === 'TIMEOUT',
+        spawnErrorCode: error?.code === 'ENOENT' ? 'ENOENT' : null,
+      }) };
+    }
+  };
+
+  // 路径 1：按消息 ID 直取。
+  if (typeof messageId === 'string' && /^om_[A-Za-z0-9_-]{1,200}$/u.test(messageId)) {
+    const result = await run([
+      'im', '+messages-mget', '--message-ids', messageId, '--as', 'bot', '--json',
+    ]);
+    if (result.ok) {
+      const message = (result.json?.data?.messages || []).find((item) => item?.message_id === messageId);
+      if (message && message.deleted !== true) {
+        return {
+          ok: true,
+          delivered: true,
+          method: 'message_id',
+          message_id: messageId,
+          message_app_link: safeAppLink(message.message_app_link) || null,
+        };
+      }
+      // 取到了但明确不存在/已删除：可以安全重发。
+      return { ok: true, delivered: false, method: 'message_id', reason: message ? 'message_deleted' : 'message_not_found' };
+    }
+    // 取不到（超时、权限、CLI 错误）不等于没发出去，交给会话扫描再判一次。
+  }
+
+  // 路径 2：翻会话最近消息，按卡片标题 + 周期认领同一张卡。
+  if (typeof chatId === 'string' && /^oc_[A-Za-z0-9_-]{1,200}$/u.test(chatId) && title) {
+    const result = await run([
+      'im', '+chat-messages-list', '--chat-id', chatId, '--as', 'bot',
+      '--page-size', '20', '--order', 'desc', '--no-reactions', '--json',
+    ], 12_000);
+    if (result.ok) {
+      const cutoff = Number.isFinite(Date.parse(sentAfter || '')) ? Date.parse(sentAfter) : null;
+      const wanted = [String(title), String(period || '')].filter(Boolean);
+      const mine = (result.json?.data?.messages || []).filter((item) => {
+        if (item?.deleted === true || item?.msg_type !== 'interactive') return false;
+        const content = String(item?.content || '');
+        if (!content.includes('<card')) return false;
+        // 卡片渲染后的头部形如 <card title="日报 · 可编辑" subtitle="2026-12-04 · …">。
+        if (!content.includes(`title="${wanted[0]}`)) return false;
+        if (wanted[1] && !content.includes(wanted[1])) return false;
+        // 只认本次发卡之后的消息，避免把同 key 的历史卡片当成本次结果。
+        if (!cutoff) return true;
+        const created = Date.parse(`${String(item?.create_time || '').replace(' ', 'T')}:00+08:00`);
+        return !Number.isFinite(created) || created >= cutoff - 120_000;
+      });
+      if (mine.length) {
+        const message = mine[0];
+        return {
+          ok: true,
+          delivered: true,
+          method: 'chat_scan',
+          message_id: safeMessageId(message.message_id),
+          message_app_link: safeAppLink(message.message_app_link) || null,
+        };
+      }
+      return { ok: true, delivered: false, method: 'chat_scan', reason: 'not_in_recent_messages' };
+    }
+    return { ok: false, error: result.error || 'probe_unavailable' };
+  }
+
+  return { ok: false, error: 'no_probe_target' };
+}
+
+/**
+ * 按消息 ID 反查它所在的会话 id。
+ *
+ * 机器人身份不能列 p2p 会话，但能按 message_id 取详情，详情里带 chat_id。
+ * 报告卡片服务用它确认「本人私聊」的 chat_id，再去扫 ChatGPT 的日报素材消息。
+ */
+export async function resolveFeishuChatId(input = {}, {
+  runCli = executeLarkCli,
+  cliPath = DEFAULT_LARK_CLI_PATH,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+} = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)
+    || Object.keys(input).some((key) => !['message_id'].includes(key))) {
+    return { ok: false, error: 'invalid_input' };
+  }
+  const messageId = safeMessageId(input.message_id);
+  if (!messageId) return { ok: false, error: 'invalid_message_id' };
+  let result;
+  try {
+    result = await runCli([
+      'im', '+messages-mget', '--message-ids', messageId, '--as', 'bot', '--json',
+    ], { cliPath, timeoutMs: Math.min(timeoutMs, 8_000), maxOutputChars: MAX_OUTPUT_CHARS });
+  } catch (error) {
+    return {
+      ok: false,
+      error: classifyFailure({
+        timedOut: error?.code === 'ETIMEDOUT' || error?.code === 'TIMEOUT',
+        spawnErrorCode: error?.code === 'ENOENT' ? 'ENOENT' : null,
+      }),
+    };
+  }
+  if (result?.timedOut || result?.spawnErrorCode || result?.exitCode !== 0) {
+    return { ok: false, error: classifyFailure(result) };
+  }
+  const json = parseCliJson(result.stdout);
+  const message = (json?.data?.messages || []).find((item) => item?.message_id === messageId);
+  const chatId = message?.chat_id;
+  if (typeof chatId !== 'string' || !/^oc_[A-Za-z0-9_-]{1,200}$/u.test(chatId)) {
+    return { ok: false, error: 'chat_id_not_found' };
+  }
+  return { ok: true, chat_id: chatId };
+}
+
+/** 机器人私聊里 ChatGPT 日报素材的固定首行标记。 */
+export const CHATGPT_PUSH_MARKER = '【ChatGPT 今日成果】';
+
+function messageCreateTime(item) {
+  const raw = String(item?.create_time || '').trim();
+  if (!raw) return null;
+  const iso = raw.includes('T') ? raw : `${raw.replace(' ', 'T')}:00+08:00`;
+  const millis = Date.parse(iso);
+  return Number.isFinite(millis) ? millis : null;
+}
+
+function messageText(item) {
+  if (typeof item?.content !== 'string') return '';
+  return item.content;
+}
+
+/**
+ * 只读扫描机器人私聊，找出当天以「【ChatGPT 今日成果】」开头的消息。
+ *
+ * 为什么读消息而不只读 `log_work`：`log_work` 是 ChatGPT 主动调 Bridge 记账才有的；
+ * 它每天 17:00 定时推的其实是飞书私聊里的一条消息。卡片说「今天未收到推送」时，
+ * 必须把这条真实消息算进去，否则会误报。
+ *
+ * 只读、只扫本 bot 与本人这条 p2p 会话；`chat_id` 由调用方给（机器人身份无法列 p2p
+ * 会话）。找不到会话或读取失败时返回 `pushed: null`，让卡片保持沉默，而不是假装没推。
+ */
+export async function readChatgptPushMessages(input = {}, {
+  runCli = executeLarkCli,
+  cliPath = DEFAULT_LARK_CLI_PATH,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+} = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)
+    || Object.keys(input).some((key) => !['chat_id', 'day'].includes(key))) {
+    return { ok: false, error: 'invalid_input' };
+  }
+  const { chat_id: chatId, day } = input;
+  if (typeof chatId !== 'string' || !/^oc_[A-Za-z0-9_-]{1,200}$/u.test(chatId)) {
+    return { ok: false, error: 'invalid_chat_id' };
+  }
+  const dayStart = typeof day === 'string' ? Date.parse(`${day}T00:00:00+08:00`) : NaN;
+  const dayEnd = Number.isFinite(dayStart) ? dayStart + 24 * 60 * 60 * 1000 : NaN;
+  if (!Number.isFinite(dayStart)) return { ok: false, error: 'invalid_day' };
+
+  let result;
+  try {
+    // 会话里卡片正文很长，50 条原样拉下来会超过 CLI 输出上限而被截断成非 JSON。
+    // 用 --jq 只取判定需要的字段，正文截到 600 字（标记在首行，够判断也够预览）。
+    result = await runCli([
+      'im', '+chat-messages-list', '--chat-id', chatId, '--as', 'bot',
+      '--page-size', '50', '--order', 'desc', '--no-reactions', '--json',
+      '--jq', '{messages: [.data.messages[] | {message_id, create_time, msg_type, deleted,'
+        + ' content: ((.content // "") | .[0:600])}]}',
+    ], { cliPath, timeoutMs: Math.min(timeoutMs, 12_000), maxOutputChars: 160_000 });
+  } catch (error) {
+    return {
+      ok: false,
+      error: classifyFailure({
+        timedOut: error?.code === 'ETIMEDOUT' || error?.code === 'TIMEOUT',
+        spawnErrorCode: error?.code === 'ENOENT' ? 'ENOENT' : null,
+      }),
+    };
+  }
+  if (result?.timedOut || result?.spawnErrorCode || result?.exitCode !== 0) {
+    return { ok: false, error: classifyFailure(result) };
+  }
+  const json = parseCliJson(result.stdout);
+  // --jq 的投影直接在根上给 {messages: [...]}；没走 jq 的旧构建仍是 data.messages。
+  const messages = json?.messages || json?.data?.messages;
+  if (!Array.isArray(messages)) return { ok: false, error: 'push_scan_invalid_response' };
+
+  const matched = messages.filter((item) => {
+    if (item?.deleted === true) return false;
+    const created = messageCreateTime(item);
+    if (created === null || created < dayStart || created >= dayEnd) return false;
+    return messageText(item).trim().startsWith(CHATGPT_PUSH_MARKER);
+  });
+
+  return {
+    ok: true,
+    day,
+    count: matched.length,
+    pushed: matched.length > 0,
+    message_ids: matched.map((item) => safeMessageId(item?.message_id)).filter(Boolean),
+    // 只返回首行之后的正文预览，够起草方判断「这条是不是今天的素材」。
+    previews: matched.map((item) => messageText(item).slice(0, 400)),
+  };
+}

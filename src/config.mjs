@@ -144,6 +144,25 @@ const DEFAULTS = {
     // 「请去 AionUi 处理」的纯通知——不会出现点了没反应的按钮。
     cardActions: false,
   },
+  // 日报/周报/月报卡片。selfChatId 是与机器人的私聊会话 id（oc_…）：机器人身份
+  // 不能列 p2p 会话，配置里写一次即可用于扫描 ChatGPT 的「【ChatGPT 今日成果】」
+  // 素材消息；没配时按已发卡片的消息反查。
+  reportCards: {
+    selfChatId: null,
+  },
+  // Mika 报告新工作流默认隔离关闭。周/月汇报原规则时刻未在仓库配置中找到，
+  // 所以相应时间保持 null；HAW 按周末工作日 15:50 作为候选项，仍需路由授权后才能运行。
+  reportWorkflow: {
+    enabled: false,
+    pollIntervalMs: 30_000,
+    workdayCalendar: { holidays: [], workdays: [] },
+    schedules: {
+      daily: { enabled: false, time: '17:00' },
+      hawWeekly: { enabled: false, time: '15:50' },
+      weekly: { enabled: false, time: null },
+      monthly: { enabled: false, time: null },
+    },
+  },
   // ChatGPT ↔ AionUi 多轮协同的停摆提醒。和上面的审批通知是两件独立的事：
   // 审批通知负责「AionUi 在等人批操作」，这里负责「ChatGPT 回完一轮之后停了」。
   // 默认关闭：新能力不能因为一次升级就开始往用户飞书里发消息。关闭时登记照收，

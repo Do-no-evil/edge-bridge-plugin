@@ -336,6 +336,28 @@ test('every CLI call carries the profile and workspace explicitly', async () => 
   ]);
 });
 
+test('agent list preserves runtime_id but the unversioned production identity contract stays disabled', async () => {
+  const client = createMulticaClient({
+    cfg: { multica: { profile: 'test-profile', workspaceId: WORKSPACE_ID, retries: 0 } },
+    run: async () => ({
+      exitCode: 0,
+      stdout: JSON.stringify([{ id: '00000000-0000-4000-8000-000000000012', name: 'Mika', runtime_id: 'runtime_local_01' }]),
+      stderr: '',
+    }),
+  });
+  assert.deepEqual(await client.listAgents(), [{
+    id: '00000000-0000-4000-8000-000000000012',
+    name: 'Mika',
+    runtime_id: 'runtime_local_01',
+    archived: false,
+  }]);
+  assert.deepEqual(client.verificationCapabilities, {
+    issueAssigneeId: false,
+    runAgentId: false,
+    agentRuntimeId: false,
+  });
+});
+
 test('a temporary failure is retried; a definitive rejection is not', async () => {
   let attempts = 0;
   const flaky = createMulticaClient({
@@ -700,6 +722,85 @@ test('dispatch posts exactly one comment and anchors the run it triggered', asyn
   assert.equal(task.aionui_status.state, 'idle');
   assert.equal(task.aionui_status.turn_id, RUN_ID, 'BridgeWatch 读的是 turn_id');
   assert.equal(task.aionui_status.is_processing, false);
+});
+
+test('a fixed Mika route with an unverified execution identity never posts its dispatch comment', async (t) => {
+  const root = tmpRoot(t);
+  const workspace = path.join(root, 'workspace');
+  const fake = fakeMultica();
+  fake.client.verificationCapabilities = { issueAssigneeId: false, runAgentId: false, agentRuntimeId: false };
+  fake.client.listAgents = async () => [];
+  const manager = managerWith(root, fake);
+  manager.taskRouteRegistry = { assertTaskCurrent: async () => true };
+  manager.__bindings = { [CHAT]: mikaBinding({ workspace }) };
+  const task = submitDetached(manager, {
+    backend: 'aionui',
+    chatgpt_conversation_id: CHAT,
+    prompt: '日报核实',
+    workspace,
+    _fixed_task_route: {
+      task_key: 'report-daily',
+      generation: 1,
+      expected_agent_id: '00000000-0000-4000-8000-000000000012',
+      expected_runtime_id: 'runtime_test_mika_01',
+      expected_agent_name: 'Mika',
+      expected_workspace_id: WORKSPACE_ID,
+      expected_project_id: PROJECT_ID,
+    },
+  });
+
+  await manager._run(task);
+
+  assert.equal(fake.calls.filter((call) => call[0] === 'postComment').length, 0);
+  assert.equal(task.status, 'failed');
+  assert.equal(task.fixed_task_route.verification_state, 'pre_dispatch_rejected');
+  assert.equal(task.fixed_task_route.rejection_code, 'execution_identity_contract_unavailable');
+});
+
+test('a fixed Mika run without returned agent_id is failed and its output is withheld', async (t) => {
+  const root = tmpRoot(t);
+  const workspace = path.join(root, 'workspace');
+  const expectedAgentId = '00000000-0000-4000-8000-000000000012';
+  const fake = fakeMultica({
+    getIssue: async () => ({
+      id: ISSUE_ID,
+      identifier: ISSUE_SHORT,
+      workspace_id: WORKSPACE_ID,
+      project_id: PROJECT_ID,
+      assignee_type: 'agent',
+      assignee_id: expectedAgentId,
+    }),
+    listRuns: () => [runRecord()],
+  });
+  fake.client.verificationCapabilities = { issueAssigneeId: true, runAgentId: true, agentRuntimeId: true };
+  fake.client.listAgents = async () => [{ id: expectedAgentId, name: 'Mika', runtime_id: 'runtime_test_mika_01', archived: false }];
+  const manager = managerWith(root, fake);
+  manager.taskRouteRegistry = { assertTaskCurrent: async () => true };
+  manager.__bindings = { [CHAT]: mikaBinding({ workspace }) };
+  const task = submitDetached(manager, {
+    backend: 'aionui',
+    chatgpt_conversation_id: CHAT,
+    prompt: '日报核实',
+    workspace,
+    _fixed_task_route: {
+      task_key: 'report-daily',
+      generation: 1,
+      expected_agent_id: expectedAgentId,
+      expected_runtime_id: 'runtime_test_mika_01',
+      expected_agent_name: 'Mika',
+      expected_workspace_id: WORKSPACE_ID,
+      expected_project_id: PROJECT_ID,
+    },
+  });
+
+  await manager._run(task);
+
+  assert.equal(fake.calls.filter((call) => call[0] === 'postComment').length, 1);
+  assert.equal(task.status, 'failed');
+  assert.equal(task.summary, null, '未证明 run agent 身份时不接受执行结果');
+  assert.equal(task.fixed_task_route.verification_state, 'run_identity_rejected');
+  assert.equal(task.multica_execution_identity.verified, false);
+  assert.equal(task.aionui_status.native_error_code, 'EXECUTION_RUN_AGENT_ID_MISSING');
 });
 
 test('a re-run after a restart does not post a second dispatch comment', async (t) => {
