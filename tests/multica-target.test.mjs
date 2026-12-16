@@ -2044,3 +2044,50 @@ test('the dispatch prompt sets a default time limit and the no-looping rule', ()
   assert.match(prompt, /到点交已完成部分/u);
   assert.match(prompt, /试一次就放弃/u);
 });
+
+test('Mika wait states preserve execution budget until the worker starts', async (t) => {
+  const root = tmpRoot(t);
+  const workspace = path.join(root, 'workspace');
+  const states = ['queued', 'dispatched', 'waiting_local_directory', 'running', 'completed'];
+  const fake = fakeMultica({ listRuns: () => [runRecord({ status: states.shift() })] });
+  const manager = managerWith(root, fake);
+  manager.__bindings = { [CHAT]: mikaBinding({ workspace }) };
+  const task = submitDetached(manager, {
+    backend: 'aionui', chatgpt_conversation_id: CHAT, prompt: '队列计时', workspace,
+  });
+  task.timeout_seconds = 1;
+  const seen = new Set();
+  manager.on('task', (view) => {
+    if (view.effective_status !== 'remote_queued') return;
+    seen.add(view.aionui_status.state);
+    assert.equal(view.aionui_status.is_processing, false);
+    assert.equal(view.aionui_status.remote_execution_ms, 0);
+  });
+  const alive = setInterval(() => {}, 1000);
+  t.after(() => clearInterval(alive));
+  await manager._run(task);
+  assert.equal(task.status, 'completed');
+  assert.deepEqual([...seen], ['queued', 'dispatched', 'waiting_local_directory']);
+});
+
+test('Mika queue expiry reserves the issue before the first synchronous reschedule', async (t) => {
+  const root = tmpRoot(t);
+  const workspace = path.join(root, 'workspace');
+  const fake = fakeMultica({ listRuns: () => [runRecord({status: 'queued', result: null})] });
+  const manager = managerWith(root, fake);
+  manager.__bindings = { [CHAT]: mikaBinding({ workspace }) };
+  const task = submitDetached(manager, {
+    backend: 'aionui', chatgpt_conversation_id: CHAT, prompt: '等待超时', workspace,
+  });
+  manager.cfg.execution.maxTimeoutSeconds = 0.01;
+  const reservations = [];
+  manager._schedule = () => {
+    if (task.status === 'timeout') reservations.push(manager._remoteBusyMika().map(r => r.id));
+  };
+  const alive = setInterval(() => {}, 1000);
+  t.after(() => clearInterval(alive));
+  await manager._run(task);
+  assert.equal(task.aionui_status.timeout_reason, 'multica_queue_timeout');
+  assert.equal(manager.view(task).effective_status, 'remote_queued');
+  assert.deepEqual(reservations[0], [task.id]);
+});
