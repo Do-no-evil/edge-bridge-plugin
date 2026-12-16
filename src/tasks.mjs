@@ -98,7 +98,8 @@ function activityObservation(previous, marker, observedAt) {
 // queued / dispatched / running / waiting_local_directory。只认「明显还在跑」的
 // 这几个；不在集合里的一律按终态处理，由 _finalizeMikaRun 归成失败或完成——
 // 把未知状态当成「还在跑」会让任务一直挂到超时，把一个明确的失败拖成一次超时。
-const MIKA_ACTIVE_RUN_STATES = new Set(['queued', 'dispatched', 'running', 'waiting_local_directory']);
+const MIKA_WAIT_STATES = new Set(['queued', 'dispatched', 'waiting_local_directory']);
+const MIKA_ACTIVE_RUN_STATES = new Set([...MIKA_WAIT_STATES, 'running']);
 const MIKA_RUN_FAILED_STATES = new Set(['failed', 'error', 'timed_out', 'timeout', 'interrupted']);
 
 /**
@@ -1769,6 +1770,11 @@ export class TaskManager extends EventEmitter {
     const pollMs = clamp(this.cfg.multica?.pollIntervalMs ?? 3000, 2000, 5000);
     const timeoutMs = task.timeout_seconds * 1000;
     const startedAt = Date.now();
+    // Keep a separate, bounded wait for a worker. Observation failures have
+    // their own deadline so a long queue cannot exhaust it before the first error.
+    const queueLimitMs = (this.cfg.execution?.maxTimeoutSeconds || 7200) * 1000;
+    let executionStart = null;
+    let lastObservation = startedAt;
     let notFoundPolls = 0;
 
     for (;;) {
@@ -1790,7 +1796,7 @@ export class TaskManager extends EventEmitter {
           observed_at: nowIso(),
         };
         this.store.save(task);
-        if (Date.now() - startedAt >= timeoutMs) {
+        if (Date.now() - lastObservation >= timeoutMs) {
           this._finalizeMikaTimeout(task, {
             error: `读取 Multica run 状态超时（${task.timeout_seconds}s）；本轮结果未确认。`,
             timeoutReason: 'multica_runs_unavailable',
@@ -1806,13 +1812,13 @@ export class TaskManager extends EventEmitter {
         notFoundPolls += 1;
         task.aionui_status = {
           ...(task.aionui_status || {}),
-          state: 'dispatched',
+          state: task.multica_run_id ? 'observation_unavailable' : 'dispatched',
           multica_run_missing_polls: notFoundPolls,
           observed_at: nowIso(),
         };
         this.store.save(task);
         this.emit('task', this.view(task));
-        if (Date.now() - startedAt >= timeoutMs) {
+        if (Date.now() - lastObservation >= timeoutMs) {
           // 评论发出去了但从没出现过 run：这是需要人看一眼的状态，不是完成。
           this._finalizeMikaTimeout(task, {
             error: `派发评论已发出，但在 ${task.timeout_seconds}s 内没有出现对应的 Multica run；`
@@ -1846,13 +1852,23 @@ export class TaskManager extends EventEmitter {
           return;
         }
       }
+      const now = Date.now();
+      lastObservation = now;
+      const waiting = MIKA_WAIT_STATES.has(status);
+      if (status === 'running' && executionStart === null) {
+        const remoteStart = Date.parse(run.started_at);
+        executionStart = Number.isFinite(remoteStart)
+          ? Math.max(startedAt, Math.min(now, remoteStart)) : now;
+      }
       task.aionui_status = {
         ...(task.aionui_status || {}),
-        state: active ? 'running' : status || 'unknown',
+        state: status || 'unknown',
+        remote_queue_ms: (executionStart ?? now) - startedAt,
+        remote_execution_ms: executionStart === null ? 0 : now - executionStart,
         // run ID 顶替 AionUi 的 turn ID：BridgeWatch 的既有判定读的是这个名字，
         // 换成新字段等于让监控端看不见这一侧在动。
         turn_id: runId || null,
-        is_processing: active,
+        is_processing: status === 'running',
         has_task: true,
         observed_at: nowIso(),
       };
@@ -1860,7 +1876,15 @@ export class TaskManager extends EventEmitter {
       this.emit('task', this.view(task));
 
       if (active) {
-        if (Date.now() - startedAt >= timeoutMs) {
+        if (waiting && executionStart === null && now - startedAt >= queueLimitMs) {
+          this._finalizeMikaTimeout(task, {
+            error: `Multica 等待启动超过 ${queueLimitMs / 1000}s（run ${runId}），请勿重复派发。`,
+            timeoutReason: 'multica_queue_timeout',
+            runId,
+          });
+          return;
+        }
+        if (executionStart !== null && now - executionStart >= timeoutMs) {
           this._finalizeMikaTimeout(task, {
             error: `Multica run 超过 ${task.timeout_seconds}s 未结束（run ${runId}）；取消请用 cancel_task。`,
             timeoutReason: 'multica_run_timeout',
@@ -2049,32 +2073,26 @@ export class TaskManager extends EventEmitter {
     const anchored = typeof task.multica_run_id === 'string' && task.multica_run_id.length > 0;
     task.aionui_status = {
       ...(task.aionui_status || {}),
+      remote_wait_state: MIKA_WAIT_STATES.has(task.aionui_status?.state) ? task.aionui_status.state : null,
       timeout_exceeded: true,
       timeout_reason: timeoutReason || 'multica_run_timeout',
       timeout_at: nowIso(),
+      // _finalizeAionUi saves and schedules synchronously. Reserve this
+      // issue in the same save, before queued work can be dispatched.
+      reconciliation: {
+        status: anchored ? 'awaiting_run_terminal' : 'unfollowable',
+        effective_status: 'timeout',
+        observed_at: nowIso(),
+        run_id: runId || task.multica_run_id || null,
+        matched: null,
+        message_anchor_verified: false,
+      },
     };
     this._finalizeAionUi(task, {
       status: 'timeout',
       error,
       runtime: { state: 'timeout' },
     });
-    // _finalizeAionUi 已经把 status 写成 timeout；这里只补「之后还能不能跟进」
-    // 这一条，不再碰终态。落盘前重读一次，避免覆盖期间被别的路径改过的字段。
-    const current = this.store.get(task.id);
-    if (!current) return;
-    current.aionui_status = {
-      ...(current.aionui_status || {}),
-      reconciliation: {
-        status: anchored ? 'awaiting_run_terminal' : 'unfollowable',
-        effective_status: current.status,
-        observed_at: nowIso(),
-        run_id: runId || current.multica_run_id || null,
-        matched: null,
-        message_anchor_verified: false,
-      },
-    };
-    this.store.save(current);
-    this.emit('task', this.view(current));
   }
 
   /**
@@ -4300,6 +4318,10 @@ export class TaskManager extends EventEmitter {
       && Boolean(task.multica_run_id)
       && ['awaiting_run_terminal', 'run_active'].includes(task.aionui_status?.reconciliation?.status);
     if (!task) return null;
+    const remoteQueued = task.target_type === 'mika' && (
+      (task.status === 'running' && task.multica_run_id && MIKA_WAIT_STATES.has(task.aionui_status?.state))
+      || (remoteStillRunning && MIKA_WAIT_STATES.has(task.aionui_status.reconciliation.run_state
+        ?? task.aionui_status.remote_wait_state)));
     const businessResult = assessTaskResult(task);
     const effectiveResult = effectiveResultFields(task);
     return {
@@ -4377,11 +4399,13 @@ export class TaskManager extends EventEmitter {
       effective_status: task.aionui_status?.reconciliation?.status === 'late_completed'
         || (task.aionui_status?.late_completion
           && LATE_COMPLETION_STATUSES.includes(task.aionui_status.late_completion.status))
-        ? 'late_completed' : (remoteStillRunning ? 'remote_running' : task.status),
+        ? 'late_completed' : remoteQueued ? 'remote_queued' : (remoteStillRunning ? 'remote_running' : task.status),
       // RUIJIE-170：mika 长任务超过本地等待时限后，status 是 timeout，但 Multica
       // 上那条 run 还在正常干活。只看 timeout 的调用方（ChatGPT）会以为卡死、
       // 想重派或拆任务。这里明确告诉它：远端仍在执行，结果会自动回传，别重派。
-      ...(remoteStillRunning ? {
+      ...(remoteQueued ? {
+        status_note: 'Multica 已接收，正在等待执行资源。请勿重复派发。',
+      } : remoteStillRunning ? {
         status_note: 'Bridge 本地等待已到时限（timeout_seconds），但 Mika 在 Multica 上仍在执行这一轮'
           + `（run ${task.multica_run_id}）。这不是卡死：run 结束后 Bridge 会自动读取结果并回传，`
           + '不要重新派发同一轮，否则会有两轮同时改同一份产物。',
