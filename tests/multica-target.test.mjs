@@ -125,6 +125,7 @@ function fakeMultica(handlers = {}) {
     listActiveRuns: async (id) => {
       calls.push(['listActiveRuns', id]);
       if (handlers.listActiveRuns) return handlers.listActiveRuns(id);
+      if (handlers.listRuns) return handlers.listRuns(id, { active: true });
       return [];
     },
     getRun: async (runId) => ({ id: runId, status: 'completed' }),
@@ -691,11 +692,12 @@ test('dispatch posts exactly one comment and anchors the run it triggered', asyn
   const workspace = path.join(root, 'workspace');
   let polls = 0;
   const fake = fakeMultica({
-    listRuns: () => {
+    listActiveRuns: () => {
       polls += 1;
       if (polls < 2) return [{ ...runRecord(), status: 'running', result: null }];
-      return [runRecord()];
+      return [];
     },
+    listRuns: () => [runRecord()],
   });
   const manager = managerWith(root, fake);
   manager.__bindings = { [CHAT]: mikaBinding({ workspace }) };
@@ -722,6 +724,9 @@ test('dispatch posts exactly one comment and anchors the run it triggered', asyn
   assert.equal(task.aionui_status.state, 'idle');
   assert.equal(task.aionui_status.turn_id, RUN_ID, 'BridgeWatch 读的是 turn_id');
   assert.equal(task.aionui_status.is_processing, false);
+  assert.equal(fake.calls.filter((call) => call[0] === 'listActiveRuns').length, 2);
+  assert.equal(fake.calls.filter((call) => call[0] === 'listRuns' && call[2] === false).length, 1,
+    '全量历史只在 active 查询看不到已锚定 run 时读取一次');
 });
 
 test('a fixed Mika route with an unverified execution identity never posts its dispatch comment', async (t) => {
@@ -965,6 +970,51 @@ test('a mika task that times out records an explicit terminal state, not the las
   assert.equal(view.status, 'timeout');
   assert.equal(view.effective_status, 'remote_running');
   assert.match(view.status_note, /仍在执行/);
+});
+
+test('failed and empty terminal Mika reconciliations are not rescanned', async (t) => {
+  for (const { name, run, expected } of [
+    {
+      name: 'failed',
+      run: runRecord({ status: 'failed', result: { output: '' } }),
+      expected: 'run_ended_unsuccessfully',
+    },
+    {
+      name: 'empty',
+      run: runRecord({ result: { output: '  ' } }),
+      expected: 'run_ended_without_output',
+    },
+  ]) {
+    const root = tmpRoot(t, `mika-${name}-terminal-`);
+    const workspace = path.join(root, 'workspace');
+    let historyReads = 0;
+    const fake = fakeMultica({
+      listRuns: () => {
+        historyReads += 1;
+        return [run];
+      },
+    });
+    const manager = managerWith(root, fake);
+    manager.__bindings = { [CHAT]: mikaBinding({ workspace }) };
+    const task = submitDetached(manager, {
+      backend: 'aionui', chatgpt_conversation_id: CHAT, prompt: name, workspace,
+    });
+    task.status = 'timeout';
+    task.finished_at = new Date().toISOString();
+    task.multica_issue_id = ISSUE_ID;
+    task.multica_run_id = RUN_ID;
+    task.aionui_status = { reconciliation: { status: 'awaiting_run_terminal' } };
+    manager.store.save(task);
+
+    await manager.reconcileTimedOutMikaTask(task.id);
+    assert.equal(manager.store.get(task.id).aionui_status.reconciliation.status, expected);
+    assert.equal(historyReads, 1, `${name}: first reconciliation reads the anchored run once`);
+
+    await manager.reconcileTimedOutMikaTask(task.id);
+    assert.equal(await manager.sweepLateCompletions(), 0);
+    assert.equal(await manager.sweepLateCompletions(), 0);
+    assert.equal(historyReads, 1, `${name}: settled task is excluded from later reconciliation and sweeps`);
+  }
 });
 
 test('a run that reaches completed after the timeout is claimed as late_completed and queued once', async (t) => {

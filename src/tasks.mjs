@@ -101,6 +101,9 @@ function activityObservation(previous, marker, observedAt) {
 const MIKA_WAIT_STATES = new Set(['queued', 'dispatched', 'waiting_local_directory']);
 const MIKA_ACTIVE_RUN_STATES = new Set([...MIKA_WAIT_STATES, 'running']);
 const MIKA_RUN_FAILED_STATES = new Set(['failed', 'error', 'timed_out', 'timeout', 'interrupted']);
+const MIKA_FINAL_RECONCILIATION_STATES = new Set([
+  'run_ended_unsuccessfully', 'run_ended_without_output',
+]);
 
 /**
  * 从结果正文里取「需要人工输入」的问题清单。
@@ -1776,6 +1779,7 @@ export class TaskManager extends EventEmitter {
     let executionStart = null;
     let lastObservation = startedAt;
     let notFoundPolls = 0;
+    let lastHistoryLookupAt = 0;
 
     for (;;) {
       if (this.store.get(task.id)?.status === 'cancelled') {
@@ -1785,7 +1789,10 @@ export class TaskManager extends EventEmitter {
       }
       let runs;
       try {
-        runs = await this._multicaFor(task).listRuns(issueId, { active: false });
+        const multica = this._multicaFor(task);
+        runs = typeof multica.listActiveRuns === 'function'
+          ? await multica.listActiveRuns(issueId)
+          : await multica.listRuns(issueId, { active: true });
       } catch (err) {
         // 读不到 issue 的 run 列表：可能是临时不可用。如实记下观察失败，
         // 继续有界重试，直到超时。不把「读不到」当成「没派出去」。
@@ -1807,7 +1814,25 @@ export class TaskManager extends EventEmitter {
         continue;
       }
 
-      const run = this._pickMikaRun(task, runs);
+      let run = this._pickMikaRun(task, runs);
+      if (!run) {
+        // --active keeps the common 3-second poll small. A just-finished run can
+        // disappear before we observe it, so occasionally consult history for a
+        // comment-anchored match (immediately on the first miss, then at most
+        // every 30 seconds). Once a run ID is known, a miss may mean it just
+        // finished; the same bounded fallback finds its terminal result.
+        const historyIntervalMs = Math.max(30_000, pollMs * 10);
+        if (!lastHistoryLookupAt || Date.now() - lastHistoryLookupAt >= historyIntervalMs) {
+          lastHistoryLookupAt = Date.now();
+          try {
+            const history = await this._multicaFor(task).listRuns(issueId, { active: false });
+            run = this._pickMikaRun(task, history);
+          } catch (err) {
+            // The active query succeeded, so keep its observation. A history
+            // fallback failure must not turn a known active poll into a failure.
+          }
+        }
+      }
       if (!run) {
         notFoundPolls += 1;
         task.aionui_status = {
@@ -2132,6 +2157,9 @@ export class TaskManager extends EventEmitter {
     const existing = task.aionui_status?.late_completion;
     if (existing && typeof existing === 'object'
       && ['ready', 'none', 'scan_incomplete', 'attribution_refused'].includes(existing.status)) {
+      return task;
+    }
+    if (MIKA_FINAL_RECONCILIATION_STATES.has(task.aionui_status?.reconciliation?.status)) {
       return task;
     }
     const active = this.reconciliationInFlight.get(id);
@@ -4265,6 +4293,10 @@ export class TaskManager extends EventEmitter {
         if (late?.status === 'scan_incomplete'
           && !(late.retry?.allowed === true
             && Number(late.retry.attempts || 0) < Number(late.retry.max || 0))) {
+          return false;
+        }
+        if (task.target_type === 'mika'
+          && MIKA_FINAL_RECONCILIATION_STATES.has(task.aionui_status?.reconciliation?.status)) {
           return false;
         }
         return true;
