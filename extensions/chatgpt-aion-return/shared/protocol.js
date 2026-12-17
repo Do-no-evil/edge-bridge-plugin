@@ -34,6 +34,14 @@ export const PAGE_MESSAGE = {
    * 知道自己是可见还是后台，所以由它重报，而不是后台替它声明。
    */
   REFRESH: 'BRIDGE_REFRESH',
+  /**
+   * 后台 → 内容脚本：在这条对话的页面里取一份 ChatGPT 生成文件的原字节
+   * （generated-file-import-r1）。字节留在页面里，回一个短时句柄；后台再用
+   * READ_GENERATED 分块读走、RELEASE_GENERATED 释放——单条消息不扛整个文件。
+   */
+  FETCH_GENERATED: 'BRIDGE_FETCH_GENERATED',
+  READ_GENERATED: 'BRIDGE_READ_GENERATED',
+  RELEASE_GENERATED: 'BRIDGE_RELEASE_GENERATED',
 };
 
 /** 弹窗 / 设置页 → 后台。 */

@@ -1431,7 +1431,9 @@ export const MCP_TOOLS = [
       'file 参数由平台注入（download_url 为短时效签名下载地址，file_id 为平台文件标识）。' +
       'Bridge 走 HTTPS 下载原字节：只接受公网 HTTPS 地址，拒绝内网/本机目标，限重定向、限大小、限超时，' +
       '签名地址不写入任何记录。字节经与 upload_artifact_* 同一套台账校验（size + SHA-256）后落到会话工作目录的 .bridge/inbox/，' +
-      '返回的 transfer_id 直接放进 submit_task 的 input_files。绑定不存在或已暂停时拒绝，不产生任何传输。',
+      '返回的 transfer_id 直接放进 submit_task 的 input_files。绑定不存在或已暂停时拒绝，不产生任何传输。' +
+      '只适用于用户上传的附件：你自己生成的文件（ImageGen 图片、Python 在 /mnt/data 生成的 PDF/DOCX/HTML 等）平台不会注入 download_url，' +
+      '请改用 import_generated_file。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1469,6 +1471,33 @@ export const MCP_TOOLS = [
         },
       },
       required: ['file'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'import_generated_file',
+    description:
+      '把你在本条 ChatGPT 对话里生成的文件（ImageGen 图片、Python 在 /mnt/data 生成的 HTML/PDF/DOCX/ZIP/Markdown 等）原样交给绑定的 Agent（Mika / AionUi）。' +
+      '只传文件引用，不要在对话里展开 Base64：ImageGen 图片传 file_id（形如 file_000000…）；Python 生成的文件传 sandbox_path（/mnt/data/xxx.pdf，' +
+      '可带 sandbox: 前缀），有 message_id 一并传。Bridge 登记请求后，由用户已授权的浏览器扩展在这条对话的 ChatGPT 页面里用页面自己的下载能力取原字节' +
+      '（先核对该文件确实属于这条对话，不取预览/缩略图），再走 upload_artifact_* 同一套台账（size + SHA-256 校验、落盘到绑定会话 .bridge/inbox/）。' +
+      '工具最多等待 wait_seconds 秒；status=committed 时返回 transfer_id，直接放进 submit_task 的 input_files。' +
+      'status=pending/fetching 表示扩展还没取完：用同样参数再调一次即可查进度（幂等，不会重复导入）。status=failed 时 error.code 说明原因；同样参数再调一次会重试。' +
+      'stages 分开报告：source_acquired（已取到源文件）、transferred（已完成传输）、agent_readable（要等 submit_task 让 Agent 读到才算）、delivered（要 Agent 回报交付才算）——' +
+      '前一项成立不代表后一项成立。需要：这条对话已绑定、浏览器里有打开的 ChatGPT 页面且扩展已连接 Bridge。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        chatgpt_conversation_id: { type: 'string', maxLength: 128, description: '必须：本条 ChatGPT 对话 ID（chatgpt.com/c/<id> 里的 id）。文件只能从这条对话里取、只落到它绑定的项目。' },
+        file_id: { type: 'string', maxLength: 128, description: 'ChatGPT 文件标识（file_xxx / file-xxx）。ImageGen 图片必填；不是 sediment:// 或 file-service:// 资产指针，去掉前缀只留 file_ 开头的部分。' },
+        sandbox_path: { type: 'string', maxLength: 300, description: 'Python 生成文件的沙箱路径，如 /mnt/data/report.pdf 或 sandbox:/mnt/data/report.pdf。与 file_id 至少给一个。' },
+        message_id: { type: 'string', maxLength: 100, description: '可选：生成该文件的那条消息 ID；不传时扩展会在对话里按文件引用自己找。' },
+        filename: { type: 'string', maxLength: 120, description: '可选：落盘文件名（含扩展名）。不传时用页面给出的原文件名。' },
+        mime_type: { type: 'string', maxLength: 120, description: '可选：期望的 MIME 类型，如 image/png。扩展会按文件头核对，不符就拒绝（防止把错误页或预览当成原文件）。' },
+        source_type: { type: 'string', enum: ['auto', 'image_gen', 'code_interpreter', 'uploaded'], description: '可选：文件来源，默认 auto（按 file_id / sandbox_path 自动判断）。' },
+        wait_seconds: { type: 'integer', minimum: 0, maximum: 50, description: '可选：最多等待多少秒，默认 40。' },
+      },
+      required: ['chatgpt_conversation_id'],
       additionalProperties: false,
     },
   },
@@ -2637,6 +2666,51 @@ export async function callTool(name, args = {}, ctx) {
           // 文案（不含 URL），不把签名地址带进任何应答。
           return textResult({ ok: false, code: error?.code || 'import_failed', error: message }, { isError: true });
         }
+      }
+
+      case 'import_generated_file': {
+        const store = manager?.generatedFiles;
+        if (!store) return errResult('生成文件导入不可用：任务管理器未提供导入台账。');
+        const chatId = args.chatgpt_conversation_id;
+        // 先按传输台账核对绑定：没有可用绑定时什么都不登记，免得扩展替一条
+        // 没人接收的对话去取文件。
+        if (typeof manager.transfers?.resolveTarget === 'function') {
+          let target = null;
+          try { target = await manager.transfers.resolveTarget(chatId); } catch { target = null; }
+          if (!target || target.ok !== true) {
+            return textResult({ ok: false, code: target?.code || 'binding_target_mismatch', error: '这条 ChatGPT 对话当前没有可用绑定（或绑定已暂停）；未登记导入。' }, { isError: true });
+          }
+        }
+        let registered;
+        try {
+          registered = store.request({
+            chatId,
+            fileId: args.file_id,
+            sandboxPath: args.sandbox_path,
+            messageId: args.message_id,
+            filename: args.filename,
+            mimeType: args.mime_type,
+            sourceType: args.source_type,
+          });
+        } catch (error) {
+          return textResult({ ok: false, code: error?.code || 'invalid_request', error: error?.message || String(error) }, { isError: true });
+        }
+        const requestId = registered.request.request_id;
+        const waitMs = Math.max(0, Math.min(50, Number.isInteger(args.wait_seconds) ? args.wait_seconds : 40)) * 1000;
+        const pause = typeof ctx.sleep === 'function' ? ctx.sleep : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+        const deadline = Date.now() + waitMs;
+        let current = store.get(requestId) || registered.request;
+        while ((current.status === 'pending' || current.status === 'fetching') && Date.now() < deadline) {
+          await pause(Math.min(1000, Math.max(0, deadline - Date.now())));
+          current = store.get(requestId) || current;
+        }
+        const next = {
+          committed: '把 transfer_id 放进 submit_task 的 input_files；Agent 读到并回报之后才算 agent_readable / delivered。',
+          failed: '按 error.code 处理后用同样参数再调一次即可重试。',
+          pending: '扩展还没领取：确认浏览器里有打开的 ChatGPT 页面、扩展已连接 Bridge，然后用同样参数再调一次查进度。',
+          fetching: '扩展正在页面里取文件：稍后用同样参数再调一次查进度。',
+        }[current.status];
+        return textResult({ ok: current.status !== 'failed', duplicate: registered.duplicate === true, ...current, next }, current.status === 'failed' ? { isError: true } : {});
       }
 
       case 'get_artifact': {

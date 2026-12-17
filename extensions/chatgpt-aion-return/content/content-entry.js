@@ -373,6 +373,24 @@
         .catch(() => sendResponse({ status: 'unknown', reason: 'delivery_exception' }));
       return true;
     }
+    // ChatGPT 生成文件的原字节（generated-file-import-r1）。取数逻辑全在
+    // generated-file-fetch.js；这里只做消息转发。
+    const generated = globalThis.BridgeGeneratedFile;
+    if (message?.type === 'BRIDGE_FETCH_GENERATED') {
+      if (!generated) { sendResponse({ ok: false, error: 'fetcher_not_loaded' }); return false; }
+      void generated.fetchFile(message.request)
+        .then((result) => sendResponse(result))
+        .catch(() => sendResponse({ ok: false, error: 'fetch_exception' }));
+      return true;
+    }
+    if (message?.type === 'BRIDGE_READ_GENERATED') {
+      sendResponse(generated ? generated.readChunk(message.handle, message.offset, message.length) : { ok: false, error: 'fetcher_not_loaded' });
+      return false;
+    }
+    if (message?.type === 'BRIDGE_RELEASE_GENERATED') {
+      sendResponse(generated ? generated.release(message.handle) : { ok: true });
+      return false;
+    }
     if (message?.type === 'BRIDGE_SUBMIT_DRAFT') {
       // 上一轮已经把正文写进输入框，这一轮只补提交。页面若已没有那份草稿，
       // 什么都不点，回 not_sent 让后台退回全新投递——绝不在这里重新写入，

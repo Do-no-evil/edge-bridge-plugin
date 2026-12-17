@@ -1,7 +1,7 @@
 import { BridgeClient } from '../shared/bridge-client.js';
 import { DeliveryDiagnostics } from '../shared/diagnostics.js';
-import { chatConversationId, UI_MESSAGE } from '../shared/protocol.js';
-import { uploadAttachment, base64ToBytes } from '../shared/attachment-upload.js';
+import { chatConversationId, PAGE_MESSAGE, UI_MESSAGE } from '../shared/protocol.js';
+import { uploadAttachment, base64ToBytes, sha256Hex } from '../shared/attachment-upload.js';
 import { ExtensionStorage } from '../shared/storage.js';
 import { DeliveryRunner } from './delivery.js';
 import { TabChannel } from './tabs.js';
@@ -18,6 +18,11 @@ import { TabChannel } from './tabs.js';
  */
 
 const POLL_ALARM = 'bridge-poll';
+/** 页面里取一份生成文件（会话 → 对话 → 下载地址 → 字节 → 哈希）的上限。 */
+const GENERATED_FETCH_TIMEOUT_MS = 120_000;
+/** 每次从页面读走的字节数（Base64 后约 1MB，单条消息不扛整个文件）。 */
+const GENERATED_READ_BYTES = 768 * 1024;
+const GENERATED_MAX_BYTES = 200 * 1024 * 1024;
 /** 同一对话两次「生成结束」唤醒的最小间隔。投递是串行的，多醒只会排队。 */
 const IDLE_MERGE_MS = 1_500;
 /** 连续快唤醒超过这个次数就退避，防止页面在两个状态之间抖动。 */
@@ -1206,9 +1211,130 @@ export class ExtensionController {
         sawBridgeFailure = true;
       }
     }
+    // ChatGPT 生成文件导入：Bridge 登记了请求就在页面里取字节、走上传台账。
+    // 放在投递之后：回传是协作主链路，取文件不能挡它。
+    try {
+      await this._serviceGeneratedFiles();
+    } catch (error) {
+      if (BridgeClient.invalidatesToken(error)) {
+        await this.storage.setToken(null);
+        await this._setBadge(0);
+        return;
+      }
+    }
     // 一轮跑完刷新角标。Bridge 全程不可达时保持上次的数字：数字消失会被读成
     // 「没事了」，而实际上我们根本没看到台账。
     if (!sawBridgeFailure) await this._updateBadge();
+  }
+
+  // ---- ChatGPT 生成文件导入（generated-file-import-r1） ----------------------
+
+  /**
+   * 领取 Bridge 登记的生成文件导入请求并逐个完成。
+   *
+   * 字节只来自用户自己已登录的 ChatGPT 页面（内容脚本用页面自己的下载接口取），
+   * 之后完全复用附件上传那条路（/v1/transfers/* + size/SHA-256 双端校验）。
+   * 每轮最多处理两条，单条失败如实回报，不影响下一条。
+   */
+  async _serviceGeneratedFiles() {
+    let listed;
+    try {
+      listed = await this.client.request('/v1/generated-files/pending');
+    } catch (error) {
+      if (BridgeClient.invalidatesToken(error)) throw error;
+      return; // 旧 Bridge 没有这条路由（404）或暂时不可达：本轮跳过。
+    }
+    const requests = Array.isArray(listed?.requests) ? listed.requests.slice(0, 2) : [];
+    for (const request of requests) {
+      if ((await this.storage.read()).killSwitch) return;
+      await this._importGeneratedFile(request);
+    }
+  }
+
+  async _importGeneratedFile(request) {
+    const chatId = this._validChatId(request?.chatgpt_conversation_id);
+    const requestId = typeof request?.request_id === 'string' && /^gfr_[a-f0-9]{24}$/u.test(request.request_id)
+      ? request.request_id : null;
+    if (!chatId || !requestId) return { ok: false, error: 'invalid_request' };
+    const base = `/v1/generated-files/${requestId}`;
+    try {
+      await this.client.request(`${base}/claim`, { method: 'POST', body: {} });
+    } catch {
+      return { ok: false, error: 'claim_rejected' }; // 别人领了、绑定已停用：不碰它。
+    }
+    const fail = async (error, detail = null) => {
+      try {
+        await this.client.request(`${base}/fail`, {
+          method: 'POST',
+          body: { error, ...(detail ? { detail: String(detail).slice(0, 300) } : {}) },
+        });
+      } catch { /* 租约到期后 Bridge 会自己退回待办 */ }
+      return { ok: false, error };
+    };
+
+    // 优先用这条对话自己的标签页；没有就用任意一个 ChatGPT 页面——取哪条对话
+    // 的文件由请求里的对话 ID 决定，页面只提供用户的登录会话。
+    const state = await this.storage.read();
+    let tab = await this.tabs.resolve(chatId, state.bindings?.[chatId] || null);
+    if (!tab && typeof this.chrome.tabs?.query === 'function') {
+      try {
+        const tabs = await this.chrome.tabs.query({ url: ['https://chatgpt.com/*', 'https://www.chatgpt.com/*'] });
+        tab = (Array.isArray(tabs) ? tabs : []).find((item) => Number.isInteger(item?.id)) || null;
+      } catch { tab = null; }
+    }
+    if (!tab) return fail('no_chatgpt_tab', '浏览器里没有打开的 ChatGPT 页面');
+    const ready = await this.tabs.ensureContentScript(tab.id);
+    if (!ready.ok) return fail('page_unavailable', ready.reason);
+
+    const fetched = await this.tabs.message(tab.id, { type: PAGE_MESSAGE.FETCH_GENERATED, request }, GENERATED_FETCH_TIMEOUT_MS);
+    if (!fetched || fetched.timedOut) return fail('page_fetch_timeout');
+    if (fetched.ok !== true) return fail(fetched.error || 'page_fetch_failed', fetched.detail || null);
+
+    let bytes;
+    try {
+      if (!Number.isSafeInteger(fetched.size) || fetched.size <= 0 || fetched.size > GENERATED_MAX_BYTES) {
+        return fail('page_reported_invalid_size');
+      }
+      bytes = new Uint8Array(fetched.size);
+      let offset = 0;
+      while (offset < fetched.size) {
+        const chunk = await this.tabs.message(tab.id, {
+          type: PAGE_MESSAGE.READ_GENERATED, handle: fetched.handle, offset, length: GENERATED_READ_BYTES,
+        }, 15_000);
+        if (!chunk || chunk.timedOut || chunk.ok !== true || chunk.offset !== offset || !chunk.length) {
+          return fail('page_read_failed', chunk?.error || null);
+        }
+        const part = base64ToBytes(chunk.data_base64);
+        if (part.length !== chunk.length || offset + part.length > fetched.size) return fail('page_read_failed', 'length_mismatch');
+        bytes.set(part, offset);
+        offset += part.length;
+      }
+    } finally {
+      void this.tabs.message(tab.id, { type: PAGE_MESSAGE.RELEASE_GENERATED, handle: fetched.handle }, 5_000);
+    }
+    // 页面算的哈希与后台收到的字节必须一致，再交给 Bridge 做第三次核对。
+    if (await sha256Hex(bytes) !== fetched.sha256) return fail('page_transfer_corrupted');
+
+    let uploaded;
+    try {
+      uploaded = await uploadAttachment(this.client, {
+        chatgptConversationId: chatId,
+        bytes,
+        filename: fetched.filename,
+        sha256HexPrecomputed: fetched.sha256,
+      });
+    } catch (error) {
+      return fail(error?.code || 'upload_failed', error?.stage || null);
+    }
+    try {
+      await this.client.request(`${base}/complete`, {
+        method: 'POST',
+        body: { transfer_id: uploaded.transferId, source: fetched.source || null },
+      });
+    } catch (error) {
+      return fail(error?.code || 'complete_rejected');
+    }
+    return { ok: true, transferId: uploaded.transferId };
   }
 
   // ---- 角标 ---------------------------------------------------------------

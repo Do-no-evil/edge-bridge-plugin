@@ -153,7 +153,7 @@ export class TabChannel {
       const injected = await Promise.race([
         scripting.executeScript({
           target: { tabId },
-          files: ['content/chatgpt-adapter.js', 'content/content-entry.js'],
+          files: ['content/chatgpt-adapter.js', 'content/generated-file-fetch.js', 'content/content-entry.js'],
         }).then(() => ({ ok: true }), () => ({ ok: false })),
         new Promise((resolve) => {
           timer = setTimeout(() => resolve({ ok: false, timedOut: true }), this.timeoutMs);

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ChatGPT Aion Bridge Return",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Routes confirmed Bridge task-completion notices to one explicitly bound ChatGPT conversation.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqTbAZ7HjP+yIvc9GVe2ohHTrzS5zy8S/Zt2pbeJqdTu/jog8cqWshD39vsKkeStFHYFSLyxZ4K3G5IS17WXR7NRhuIuvh8IGKw9tfxPbs7zmvR9rWc6Tv0Y3XMzo0Y+RP9Kt7rNd5aafjlJtepSLvWG2+lXY12agaBVJdnDJwwTlTVCsrC4G5wVaTmCf0it0aaWFlNDnfbMIXBPAoRG5NoreG0vENeiqHE68DyrCoDqTiWlsgWQIjrza9KlKAS6NIMJD+YJzeE751vLeB4YO/uOcqpKZ4RZ8GL/y9YdhhiHTMixqxlzg8uSUSe/5ZmEmnYYubjqFKNX+RV0l5XbmZwIDAQAB",
   "permissions": [
@@ -45,6 +45,7 @@
       ],
       "js": [
         "content/chatgpt-adapter.js",
+        "content/generated-file-fetch.js",
         "content/content-entry.js"
       ],
       "run_at": "document_idle"

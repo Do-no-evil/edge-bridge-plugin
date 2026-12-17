@@ -695,7 +695,7 @@ test('a tab that lost its content script gets it injected exactly once', async (
     scripting: {
       async executeScript(options) {
         injected += 1;
-        assert.deepEqual(options.files, ['content/chatgpt-adapter.js', 'content/content-entry.js']);
+        assert.deepEqual(options.files, ['content/chatgpt-adapter.js', 'content/generated-file-fetch.js', 'content/content-entry.js']);
         listening = true;
       },
     },

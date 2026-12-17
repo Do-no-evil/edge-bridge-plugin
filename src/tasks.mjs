@@ -38,6 +38,7 @@ import {
 } from './aionui-permission-mode.mjs';
 import { createPairedSessionStore } from '../scripts/aionui-pair.mjs';
 import { FileTransferStore, describeInputFiles } from './file-transfer.mjs';
+import { GeneratedFileRequestStore } from './generated-file-requests.mjs';
 
 export const TERMINAL = new Set([
   'completed',
@@ -324,6 +325,8 @@ export class TaskManager extends EventEmitter {
       // Agent 执行的位置（旧快照、旁路写入）。文件不落进那种目录。
       allowedRoots: Array.isArray(cfg.allowedWorkspaceRoots) ? cfg.allowedWorkspaceRoots : null,
     });
+    // ChatGPT 生成文件的导入请求（只记请求与证据；字节仍走上面这套传输台账）。
+    this.generatedFiles = new GeneratedFileRequestStore({ cfg, transfers: this.transfers });
     this.running = new Map(); // taskId -> task
     this.queues = new Map(); // workspace -> taskId[]
     this.reconciliationInFlight = new Map(); // taskId -> read-only progress refresh

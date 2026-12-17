@@ -3443,6 +3443,45 @@ export class BrowserReturnBroker {
           return sendJson(res, 404, { error: error.code || 'transfer_status_failed', message: error.message }, cors);
         }
       }
+      // ------------------------------------------------------------------
+      // ChatGPT 生成文件导入（generated-file-import-r1）。
+      //
+      // ChatGPT 调 import_generated_file 只登记请求；原字节由扩展在用户自己
+      // 已登录的 ChatGPT 页面里取，再走上面同一套 /v1/transfers/*。这里只开
+      // 四个入口：列待办、领取、回报完成、回报失败。
+      //   - 待办只列「当前有效绑定」的对话：暂停/解绑的对话不取文件；
+      //   - 完成回报不被信任：Bridge 按传输台账复核 committed + 同一对话。
+      if (req.method === 'GET' && url.pathname === '/v1/generated-files/pending') {
+        const store = this.manager.generatedFiles;
+        if (!store) return sendJson(res, 200, { requests: [] }, cors);
+        const active = Object.entries(this.state.bindings || {})
+          .filter(([, binding]) => binding && binding.status === 'active')
+          .map(([chatId]) => chatId);
+        return sendJson(res, 200, { requests: active.length ? store.pending({ chatIds: active }) : [] }, cors);
+      }
+      const generatedMatch = url.pathname.match(/^\/v1\/generated-files\/(gfr_[a-f0-9]{24})\/(claim|complete|fail)$/u);
+      if (req.method === 'POST' && generatedMatch) {
+        const store = this.manager.generatedFiles;
+        if (!store) return sendJson(res, 404, { error: 'generated_files_unavailable' }, cors);
+        const [, requestId, action] = generatedMatch;
+        const body = await readJson(req);
+        try {
+          if (action === 'claim') {
+            const current = store.get(requestId);
+            const binding = current ? this.state.bindings?.[current.chatgpt_conversation_id] : null;
+            if (!binding || binding.status !== 'active') {
+              return sendJson(res, 409, { error: 'binding_not_active' }, cors);
+            }
+            return sendJson(res, 200, { ok: true, request: store.claim(requestId) }, cors);
+          }
+          if (action === 'complete') {
+            return sendJson(res, 200, { ok: true, request: store.complete(requestId, { transferId: body?.transfer_id, source: body?.source }) }, cors);
+          }
+          return sendJson(res, 200, { ok: true, request: store.fail(requestId, { code: body?.error, detail: body?.detail }) }, cors);
+        } catch (error) {
+          return sendJson(res, 400, { error: error.code || `generated_file_${action}_failed`, message: error.message }, cors);
+        }
+      }
       if (req.method === 'POST' && url.pathname === '/v1/conversation-titles') {
         // 标题由扩展从 ChatGPT 页面读到后上报。Bridge 不生成标题，只保存亲眼
         // 看到的这一条，供标签关掉之后仍能显示。
