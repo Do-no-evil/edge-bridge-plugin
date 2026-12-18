@@ -89,6 +89,7 @@ function cleanSource(source) {
   str('detected_type', 40);
   str('ownership');
   str('message_id', 100);
+  if (typeof source.source_hash_verified === 'boolean') out.source_hash_verified = source.source_hash_verified;
   for (const key of ['width', 'height', 'bytes']) {
     if (Number.isSafeInteger(source[key]) && source[key] >= 0) out[key] = source[key];
   }
@@ -150,7 +151,7 @@ export class GeneratedFileRequestStore {
    * 登记一次导入。同一对话、同一文件引用重复调用是幂等的：进行中或已完成的
    * 直接返回原记录（ChatGPT 靠再调一次来查进度）；失败的重新排队再试一次。
    */
-  request({ chatId, fileId = null, sandboxPath = null, messageId = null, filename = null, mimeType = null, sourceType = 'auto' } = {}) {
+  request({ chatId, fileId = null, sandboxPath = null, messageId = null, filename = null, mimeType = null, sourceType = 'auto', expectedSha256 = null, expectedSize = null } = {}) {
     if (!CHAT_RE.test(String(chatId || ''))) throw bad('invalid_chat_id', 'chatgpt_conversation_id 格式不合法');
     // 模型常把资产指针原样传进来（sediment://file_… / file-service://file-…），
     // 去掉前缀只留文件标识；其余形态仍按格式校验拒绝。
@@ -179,8 +180,20 @@ export class GeneratedFileRequestStore {
       if (!MIME_RE.test(mime)) throw bad('invalid_mime_type', 'mime_type 格式不合法');
     }
 
+    let expectedSha = null;
+    if (expectedSha256 != null && expectedSha256 !== '') {
+      expectedSha = String(expectedSha256).trim().toLowerCase();
+      if (!/^[a-f0-9]{64}$/u.test(expectedSha)) throw bad('invalid_expected_sha256', 'expected_sha256 必须是 64 位十六进制');
+    }
+    if (expectedSize != null && (!Number.isSafeInteger(expectedSize) || expectedSize < 0)) {
+      throw bad('invalid_expected_size', 'expected_size 必须是非负整数');
+    }
+
     this._expireLeases();
-    const key = crypto.createHash('sha256').update(`${chatId}\n${file || ''}\n${sandbox || ''}`).digest('hex');
+    // 源头哈希参与幂等键：同一路径的文件被重新生成后（哈希变了）是一次新的导入，
+    // 不能把上一版的已完成记录当成这次的结果返回。
+    const key = crypto.createHash('sha256')
+      .update(`${chatId}\n${file || ''}\n${sandbox || ''}${expectedSha ? `\n${expectedSha}` : ''}`).digest('hex');
     const existing = Object.values(this.records).find((item) => item.key === key);
     if (existing && existing.status !== 'failed') return { duplicate: true, request: this.public(existing) };
     const at = this._iso();
@@ -207,6 +220,8 @@ export class GeneratedFileRequestStore {
       filename: name,
       mime_type: mime,
       source_type: source,
+      expected_sha256: expectedSha,
+      expected_size: expectedSize ?? null,
       status: 'pending',
       attempts: 0,
       created_at: at,
@@ -273,6 +288,12 @@ export class GeneratedFileRequestStore {
     if (transfer.chatgpt_conversation_id !== record.chat_id) {
       throw bad('transfer_wrong_owner', '回报的传输属于另一条对话；拒绝把它记到这条请求上');
     }
+    if (record.expected_sha256 && transfer.sha256 !== record.expected_sha256) {
+      throw bad('source_hash_mismatch', '传输的 SHA-256 与 ChatGPT 在沙箱里算出的不一致');
+    }
+    if (Number.isSafeInteger(record.expected_size) && transfer.size !== record.expected_size) {
+      throw bad('source_size_mismatch', '传输的大小与 ChatGPT 在沙箱里算出的不一致');
+    }
     record.status = 'committed';
     record.transfer_id = transfer.transfer_id;
     record.size = transfer.size;
@@ -317,6 +338,8 @@ export class GeneratedFileRequestStore {
       filename: record.filename,
       mime_type: record.mime_type,
       source_type: record.source_type,
+      expected_sha256: record.expected_sha256 || null,
+      expected_size: Number.isSafeInteger(record.expected_size) ? record.expected_size : null,
       attempts: record.attempts || 0,
     };
   }
@@ -333,6 +356,8 @@ export class GeneratedFileRequestStore {
       filename: record.stored_filename || record.filename,
       mime_type: record.mime_type,
       source_type: record.source_type,
+      ...(record.expected_sha256 ? { expected_sha256: record.expected_sha256 } : {}),
+      ...(Number.isSafeInteger(record.expected_size) ? { expected_size: record.expected_size } : {}),
       attempts: record.attempts || 0,
       // 四个环节分开说，任何一个成立都不代表后面的成立。
       stages: {

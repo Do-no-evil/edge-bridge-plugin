@@ -29,6 +29,9 @@
   const MAX_CHUNK = 768 * 1024;
   const FETCH_TIMEOUT_MS = 60_000;
   const handles = new Map();
+  // 当前这一轮的消息可能还没写进对话记录（ChatGPT 生成完文件紧接着在同一轮
+  // 调工具）。读不到引用时隔几秒再读，最多三次。
+  let retryDelays = [0, 3000, 6000];
 
   class FetchError extends Error {
     constructor(code, detail = null) {
@@ -114,6 +117,27 @@
       })
       .sort((a, b) => (Number(b.create_time) || 0) - (Number(a.create_time) || 0))
       .map((message) => message.id);
+  }
+
+  /**
+   * Python 执行相关的消息（代码、执行输出），新的在前。
+   *
+   * 沙箱文件名常常是代码里拼出来的（循环、f-string），完整路径不一定以字面
+   * 形式出现在任何消息里。这时用这条对话自己的 Python 消息去问下载接口：
+   * 接口按「对话 + 消息」定位沙箱，只会交出这条对话沙箱里的文件，所有权由
+   * 平台保证。
+   */
+  function pythonMessages(conversation) {
+    return messages(conversation)
+      .filter((message) => message?.recipient === 'python'
+        || (message?.author?.role === 'tool' && message?.author?.name === 'python')
+        || ['code', 'execution_output'].includes(message?.content?.content_type))
+      .sort((a, b) => (Number(b.create_time) || 0) - (Number(a.create_time) || 0))
+      .map((message) => message.id);
+  }
+
+  function sleep(ms) {
+    return ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
   }
 
   /** ImageGen 资产在消息里的元数据（asset_pointer 以 file_id 结尾的那一项）。 */
@@ -211,7 +235,7 @@
   }
 
   /** 问 ChatGPT 自己的下载接口要原文件地址；按引用类型逐个试，第一个成功的为准。 */
-  async function resolveDownload(request, token, conversation) {
+  async function resolveDownload(request, token, conversation, sandboxCandidates = []) {
     const chatId = request.chatgpt_conversation_id;
     const attempts = [];
     if (request.file_id) {
@@ -220,10 +244,8 @@
       attempts.push({ method: 'files_download_legacy', path: `/backend-api/files/${id}/download` });
     }
     if (request.sandbox_path) {
-      const candidates = request.message_id
-        ? [request.message_id, ...messagesMentioning(conversation, request.sandbox_path).filter((id) => id !== request.message_id)]
-        : messagesMentioning(conversation, request.sandbox_path);
-      for (const messageId of candidates.slice(0, 6)) {
+      const candidates = [...new Set([request.message_id, ...sandboxCandidates].filter(Boolean))];
+      for (const messageId of candidates.slice(0, 8)) {
         attempts.push({
           method: 'interpreter_download',
           message_id: messageId,
@@ -281,20 +303,35 @@
     if (!request.file_id && !request.sandbox_path) throw new FetchError('file_reference_required');
 
     const token = await accessToken();
-    const conv = await api(`/backend-api/conversation/${encodeURIComponent(chatId)}`, token);
-    if (conv.status !== 200 || !conv.json || typeof conv.json.mapping !== 'object') {
-      throw new FetchError('conversation_unreadable', `http_${conv.status}`);
+    // 1. 所有权。
+    //    file_id：必须出现在这条对话自己的消息里。
+    //    sandbox_path：路径出现在消息里最好；没出现（代码里拼出来的文件名）就用
+    //    这条对话的 Python 消息去问下载接口，接口只交出本对话沙箱里的文件。
+    let conv = null;
+    let ownership = null;
+    let sandboxCandidates = [];
+    for (const delay of retryDelays) {
+      await sleep(delay);
+      conv = await api(`/backend-api/conversation/${encodeURIComponent(chatId)}`, token);
+      if (conv.status !== 200 || !conv.json || typeof conv.json.mapping !== 'object') {
+        throw new FetchError('conversation_unreadable', `http_${conv.status}`);
+      }
+      const fileOk = !request.file_id || messagesMentioning(conv.json, request.file_id).length > 0;
+      if (!request.sandbox_path) {
+        if (fileOk) { ownership = 'referenced_in_conversation'; break; }
+        continue;
+      }
+      const mentioning = messagesMentioning(conv.json, request.sandbox_path);
+      const python = pythonMessages(conv.json);
+      sandboxCandidates = [...mentioning, ...python.filter((id) => !mentioning.includes(id))];
+      if (fileOk && mentioning.length) { ownership = 'referenced_in_conversation'; break; }
+      if (fileOk && !request.file_id && python.length) { ownership = 'served_by_conversation_sandbox'; break; }
     }
-    // 1. 所有权：引用必须出现在这条对话自己的消息里。
-    const needle = request.file_id || request.sandbox_path;
-    if (!messagesMentioning(conv.json, needle).length) throw new FetchError('file_not_in_conversation');
-    if (request.file_id && request.sandbox_path && !messagesMentioning(conv.json, request.sandbox_path).length) {
-      throw new FetchError('file_not_in_conversation');
-    }
+    if (!ownership) throw new FetchError('file_not_in_conversation');
     const asset = request.file_id ? assetMetadata(conv.json, request.file_id) : null;
 
     // 2. 取原文件。
-    const resolved = await resolveDownload(request, token, conv.json);
+    const resolved = await resolveDownload(request, token, conv.json, sandboxCandidates);
     const { bytes, contentType } = await downloadBytes(resolved.url);
 
     // 3. 字节自证。
@@ -320,6 +357,14 @@
     if (!/\.[A-Za-z0-9]{1,8}$/u.test(filename) && EXT[detected]) filename = `${filename}.${EXT[detected]}`;
 
     const sha256 = await sha256Hex(bytes);
+    // 4. 与源头对账：ChatGPT 在沙箱里算好的大小 / SHA-256 传进来时，取到的字节
+    //    必须一模一样。同名文件被重新生成过、下载到旧版本，都会在这里被挡住。
+    if (Number.isSafeInteger(request.expected_size) && request.expected_size !== bytes.length) {
+      throw new FetchError('source_size_mismatch', `expected ${request.expected_size} bytes, got ${bytes.length}`);
+    }
+    if (typeof request.expected_sha256 === 'string' && request.expected_sha256 && request.expected_sha256 !== sha256) {
+      throw new FetchError('source_hash_mismatch', `got ${bytes.length} bytes sha256 ${sha256.slice(0, 12)}…`);
+    }
     const handle = `gfh_${crypto.getRandomValues(new Uint32Array(4)).join('')}`;
     handles.set(handle, { bytes, expires: Date.now() + HANDLE_TTL_MS });
     return {
@@ -332,7 +377,8 @@
         method: resolved.method,
         content_type: contentType || null,
         detected_type: detected,
-        ownership: 'referenced_in_conversation',
+        ownership,
+        ...(request.expected_sha256 ? { source_hash_verified: request.expected_sha256 === sha256 } : {}),
         ...(resolved.message_id || asset?.message_id ? { message_id: resolved.message_id || asset.message_id } : {}),
         ...(dims ? { width: dims.width, height: dims.height } : {}),
         bytes: bytes.length,
@@ -368,6 +414,7 @@
     },
     release,
     // 测试用：纯函数单独导出。
-    _internals: { sniff, expectedKinds, pngSize, jpegSize, messagesMentioning, assetMetadata },
+    _internals: { sniff, expectedKinds, pngSize, jpegSize, messagesMentioning, pythonMessages, assetMetadata },
+    _setRetryDelays: (delays) => { retryDelays = Array.isArray(delays) && delays.length ? delays : [0]; },
   };
 })();

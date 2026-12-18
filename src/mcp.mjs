@@ -1481,7 +1481,8 @@ export const MCP_TOOLS = [
       '只传文件引用，不要在对话里展开 Base64：ImageGen 图片传 file_id（形如 file_000000…）；Python 生成的文件传 sandbox_path（/mnt/data/xxx.pdf，' +
       '可带 sandbox: 前缀），有 message_id 一并传。Bridge 登记请求后，由用户已授权的浏览器扩展在这条对话的 ChatGPT 页面里用页面自己的下载能力取原字节' +
       '（先核对该文件确实属于这条对话，不取预览/缩略图），再走 upload_artifact_* 同一套台账（size + SHA-256 校验、落盘到绑定会话 .bridge/inbox/）。' +
-      '工具最多等待 wait_seconds 秒；status=committed 时返回 transfer_id，直接放进 submit_task 的 input_files。' +
+      '强烈建议同时传 expected_sha256（和 expected_size）：在 Python 里对该文件算好再传，Bridge 只接受字节完全一致的文件，同名文件被重新生成过也不会拿到旧版。' +
+      '工具最多等待 wait_seconds 秒（默认 20；连接器对单次调用有时限，不要超过 25）；status=committed 时返回 transfer_id，直接放进 submit_task 的 input_files。' +
       'status=pending/fetching 表示扩展还没取完：用同样参数再调一次即可查进度（幂等，不会重复导入）。status=failed 时 error.code 说明原因；同样参数再调一次会重试。' +
       'stages 分开报告：source_acquired（已取到源文件）、transferred（已完成传输）、agent_readable（要等 submit_task 让 Agent 读到才算）、delivered（要 Agent 回报交付才算）——' +
       '前一项成立不代表后一项成立。需要：这条对话已绑定、浏览器里有打开的 ChatGPT 页面且扩展已连接 Bridge。',
@@ -1495,7 +1496,9 @@ export const MCP_TOOLS = [
         filename: { type: 'string', maxLength: 120, description: '可选：落盘文件名（含扩展名）。不传时用页面给出的原文件名。' },
         mime_type: { type: 'string', maxLength: 120, description: '可选：期望的 MIME 类型，如 image/png。扩展会按文件头核对，不符就拒绝（防止把错误页或预览当成原文件）。' },
         source_type: { type: 'string', enum: ['auto', 'image_gen', 'code_interpreter', 'uploaded'], description: '可选：文件来源，默认 auto（按 file_id / sandbox_path 自动判断）。' },
-        wait_seconds: { type: 'integer', minimum: 0, maximum: 50, description: '可选：最多等待多少秒，默认 40。' },
+        expected_sha256: { type: 'string', maxLength: 64, description: '建议：该文件在沙箱里的 SHA-256（hashlib.sha256(open(p,"rb").read()).hexdigest()）。字节不一致就拒绝。' },
+        expected_size: { type: 'integer', minimum: 0, description: '建议：该文件在沙箱里的字节数（os.path.getsize）。' },
+        wait_seconds: { type: 'integer', minimum: 0, maximum: 50, description: '可选：最多等待多少秒，默认 20，建议不超过 25。' },
       },
       required: ['chatgpt_conversation_id'],
       additionalProperties: false,
@@ -2691,12 +2694,14 @@ export async function callTool(name, args = {}, ctx) {
             filename: args.filename,
             mimeType: args.mime_type,
             sourceType: args.source_type,
+            expectedSha256: args.expected_sha256,
+            expectedSize: args.expected_size,
           });
         } catch (error) {
           return textResult({ ok: false, code: error?.code || 'invalid_request', error: error?.message || String(error) }, { isError: true });
         }
         const requestId = registered.request.request_id;
-        const waitMs = Math.max(0, Math.min(50, Number.isInteger(args.wait_seconds) ? args.wait_seconds : 40)) * 1000;
+        const waitMs = Math.max(0, Math.min(50, Number.isInteger(args.wait_seconds) ? args.wait_seconds : 20)) * 1000;
         const pause = typeof ctx.sleep === 'function' ? ctx.sleep : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
         const deadline = Date.now() + waitMs;
         let current = store.get(requestId) || registered.request;
@@ -2710,7 +2715,9 @@ export async function callTool(name, args = {}, ctx) {
           pending: '扩展还没领取：确认浏览器里有打开的 ChatGPT 页面、扩展已连接 Bridge，然后用同样参数再调一次查进度。',
           fetching: '扩展正在页面里取文件：稍后用同样参数再调一次查进度。',
         }[current.status];
-        return textResult({ ok: current.status !== 'failed', duplicate: registered.duplicate === true, ...current, next }, current.status === 'failed' ? { isError: true } : {});
+        // failed 是一次正常完成的查询结果（带错误码），不标 isError：标了之后连接器
+        // 会把整段结构化结果压成一条 INVALID_ARGUMENT 异常，模型反而看不清原因。
+        return textResult({ ok: current.status !== 'failed', duplicate: registered.duplicate === true, ...current, next });
       }
 
       case 'get_artifact': {

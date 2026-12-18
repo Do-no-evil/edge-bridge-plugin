@@ -276,7 +276,7 @@ function loadFetcher(routes) {
     location: { origin: 'https://chatgpt.com' },
     document: { cookie: 'oai-did=device-1' },
     crypto: globalThis.crypto,
-    TextDecoder, URL, Uint8Array, Uint32Array, DataView, AbortSignal, btoa, encodeURI, Promise, JSON, Number, String, Math, Date, Map, Object, Array, Error,
+    setTimeout, TextDecoder, URL, Uint8Array, Uint32Array, DataView, AbortSignal, btoa, encodeURI, Promise, JSON, Number, String, Math, Date, Map, Object, Array, Error,
     fetch: async (url, options = {}) => {
       calls.push({ url: String(url), options });
       const route = routes(String(url));
@@ -290,6 +290,7 @@ function loadFetcher(routes) {
   context.globalThis = context;
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(HERE, '../extensions/chatgpt-aion-return/content/generated-file-fetch.js'), 'utf8'), context);
+  context.BridgeGeneratedFile._setRetryDelays([0, 0]);
   return { fetcher: context.BridgeGeneratedFile, calls };
 }
 
@@ -385,4 +386,91 @@ test('content script resolves a Python sandbox file through the interpreter down
   assert.equal(result.source.message_id, 'msg-answer');
   assert.equal(result.source.detected_type, 'pdf');
   assert.ok(calls.some((call) => call.url.includes('message_id=msg-answer')));
+});
+
+test('sandbox files whose path was built in code (never written literally) resolve through the conversation\'s own python messages', async () => {
+  // 2026-12-18 真实失败：ChatGPT 用循环生成 bridge_t2.{docx,html,zip}，完整路径
+  // 不在任何消息里，旧版所有权检查直接报 file_not_in_conversation。
+  const docx = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), crypto.randomBytes(4000)]);
+  const { fetcher, calls } = loadFetcher((url) => {
+    if (url.endsWith('/api/auth/session')) return { json: { accessToken: 'tok' } };
+    if (url.includes('interpreter/download')) {
+      return url.includes('message_id=msg-exec')
+        ? { json: { status: 'success', download_url: 'https://chatgpt.com/backend-api/estuary/content?id=sbx2', file_name: 'bridge_t2.docx' } }
+        : { status: 404, json: { detail: 'not found' } };
+    }
+    if (url.includes(`/backend-api/conversation/${CHAT}`)) {
+      return { json: { mapping: {
+        a: { message: { id: 'msg-user', create_time: 1, author: { role: 'user' }, content: { parts: ['生成三个文件'] } } },
+        b: { message: { id: 'msg-code', create_time: 2, author: { role: 'assistant' }, recipient: 'python', content: { content_type: 'code', text: 'for ext in ["docx","html","zip"]: save(f"/mnt/data/bridge_t2.{ext}")' } } },
+        c: { message: { id: 'msg-exec', create_time: 3, author: { role: 'tool', name: 'python' }, content: { content_type: 'execution_output', text: 'done' } } },
+      } } };
+    }
+    if (url.includes('/backend-api/estuary/content')) return { bytes: docx, type: 'application/octet-stream' };
+    return null;
+  });
+  const result = await fetcher.fetchFile({
+    chatgpt_conversation_id: CHAT,
+    sandbox_path: '/mnt/data/bridge_t2.docx',
+    mime_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    expected_sha256: sha256(docx),
+    expected_size: docx.length,
+  });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.source.ownership, 'served_by_conversation_sandbox');
+  assert.equal(result.source.source_hash_verified, true);
+  assert.equal(result.source.message_id, 'msg-exec', '执行输出（最新）优先');
+  assert.ok(calls.some((call) => call.url.includes('message_id=msg-exec')));
+});
+
+test('bytes that differ from the hash ChatGPT computed in the sandbox are refused (stale or regenerated file)', async () => {
+  const pdf = Buffer.concat([Buffer.from('%PDF-1.7\n'), crypto.randomBytes(27_000)]);
+  const { fetcher } = loadFetcher((url) => {
+    if (url.endsWith('/api/auth/session')) return { json: { accessToken: 'tok' } };
+    if (url.includes('interpreter/download')) return { json: { status: 'success', download_url: 'https://chatgpt.com/backend-api/estuary/content?id=old' } };
+    if (url.includes(`/backend-api/conversation/${CHAT}`)) {
+      return { json: { mapping: { a: { message: { id: 'msg-a', create_time: 1, content: { parts: ['/mnt/data/bridge_sandbox_test.pdf'] } } } } } };
+    }
+    if (url.includes('/backend-api/estuary/content')) return { bytes: pdf, type: 'application/pdf' };
+    return null;
+  });
+  const sizeOff = await fetcher.fetchFile({ chatgpt_conversation_id: CHAT, sandbox_path: '/mnt/data/bridge_sandbox_test.pdf', expected_size: 2638 });
+  assert.equal(sizeOff.error, 'source_size_mismatch');
+  const hashOff = await fetcher.fetchFile({ chatgpt_conversation_id: CHAT, sandbox_path: '/mnt/data/bridge_sandbox_test.pdf', expected_sha256: 'f'.repeat(64) });
+  assert.equal(hashOff.error, 'source_hash_mismatch');
+});
+
+test('expected_sha256 is part of the request identity and Bridge re-checks it at commit', async (t) => {
+  const f = await fixture(t);
+  const base = { chatgpt_conversation_id: CHAT, sandbox_path: '/mnt/data/bridge_sandbox_test.pdf', mime_type: 'application/pdf', wait_seconds: 0 };
+  const v1 = parse(await callTool('import_generated_file', { ...base, expected_sha256: 'a'.repeat(64) }, f.ctx));
+  const v2 = parse(await callTool('import_generated_file', { ...base, expected_sha256: 'b'.repeat(64) }, f.ctx));
+  assert.notEqual(v1.request_id, v2.request_id, '同一路径、不同源头哈希是两次独立导入，不会拿到旧结果');
+  await f.client.request(`/v1/generated-files/${v1.request_id}/claim`, { method: 'POST', body: {} });
+  const wrong = await uploadAttachment(f.client, {
+    chatgptConversationId: CHAT, bytes: new Uint8Array(Buffer.from('%PDF-1.7 other')), filename: 'bridge_sandbox_test.pdf',
+  });
+  await assert.rejects(
+    f.client.request(`/v1/generated-files/${v1.request_id}/complete`, { method: 'POST', body: { transfer_id: wrong.transferId } }),
+    (error) => error.code === 'source_hash_mismatch',
+  );
+  // failed 是正常的查询结果：不标 isError，结构化原因完整交给模型。
+  await f.client.request(`/v1/generated-files/${v1.request_id}/fail`, { method: 'POST', body: { error: 'source_hash_mismatch' } });
+  const store = f.manager.generatedFiles;
+  assert.equal(store.get(v1.request_id).status, 'failed');
+});
+
+test('calling again after a failure retries, and the answer is a normal result rather than a tool error', async (t) => {
+  const f = await fixture(t);
+  const args = { chatgpt_conversation_id: CHAT, file_id: 'file_00000000eeeeeeeeeeeeeeee', wait_seconds: 0 };
+  const registered = parse(await callTool('import_generated_file', args, f.ctx));
+  await f.client.request(`/v1/generated-files/${registered.request_id}/claim`, { method: 'POST', body: {} });
+  await f.client.request(`/v1/generated-files/${registered.request_id}/fail`, { method: 'POST', body: { error: 'file_not_in_conversation' } });
+  // 直接读台账确认状态；MCP 再调一次会重排（重试语义），这里只看 failed 时的返回形状。
+  const store = f.manager.generatedFiles;
+  const sleepUntilFailed = { ...f.ctx, sleep: async () => {} };
+  const result = await callTool('import_generated_file', { ...args, wait_seconds: 0 }, sleepUntilFailed);
+  assert.equal(result.isError, false);
+  assert.equal(parse(result).status, 'pending', '失败后同参数再调 = 重试');
+  assert.equal(store.get(registered.request_id).status, 'pending');
 });
