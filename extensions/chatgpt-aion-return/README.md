@@ -87,4 +87,4 @@ ChatGPT 自己生成的文件（ImageGen 图片、Python 在 `/mnt/data` 生成�
 
 ## 版本
 
-当前 `0.10.0`。
+当前 `0.10.1`。
